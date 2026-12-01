@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const Module = require('node:module');
 const { it } = require('node:test');
 
@@ -30,6 +31,7 @@ function loadDesktopCaptureWithMocks() {
     shell: {
       openExternal: () => Promise.resolve()
     },
+    webContents: { fromFrame: (frame) => frame.contents },
     systemPreferences: {
       askForMediaAccess: async () => true,
       getMediaAccessStatus: () => 'granted'
@@ -94,4 +96,39 @@ it('loads the desktop-capture entrypoint and exports bootstrap handlers', () => 
   assert.equal(typeof desktopCapture.configureScreenPickerIpc, 'function');
   assert.equal(typeof desktopCapture.recordGrantedDesktopCapture, 'function');
   assert.equal(typeof desktopCapture.takePendingDesktopCaptureSource, 'function');
+});
+
+it('keeps the watchdog blocked after a Chromium grant until the owning document goes away', () => {
+  const desktopCapture = loadDesktopCaptureWithMocks();
+  const contents = new EventEmitter();
+  const frame = { contents, processId: 1, routingId: 2 };
+  const pending = { source: { id: 'screen:0:0' } };
+  assert.equal(desktopCapture.isDesktopCaptureBusy(), false);
+  desktopCapture.recordGrantedDesktopCapture(frame, pending);
+  desktopCapture.recordGrantedDesktopCapture(frame, pending);
+  assert.equal(contents.listenerCount('did-navigate'), 1);
+  contents.emit('did-navigate-in-page');
+  assert.equal(desktopCapture.isDesktopCaptureBusy(), true);
+  contents.emit('did-navigate');
+  assert.equal(desktopCapture.isDesktopCaptureBusy(), false);
+  assert.equal(contents.listenerCount('destroyed'), 0);
+
+  desktopCapture.recordGrantedDesktopCapture(frame, pending);
+  contents.emit('render-process-gone');
+  assert.equal(desktopCapture.isDesktopCaptureBusy(), false);
+});
+
+it('releases the watchdog capture block when the call ends', () => {
+  const desktopCapture = loadDesktopCaptureWithMocks();
+  const contents = new EventEmitter();
+  desktopCapture.recordGrantedDesktopCapture({ contents, processId: 1, routingId: 2 }, { source: { id: 'screen:0:0' } });
+  assert.equal(desktopCapture.isDesktopCaptureBusy(), true);
+  desktopCapture.clearChromiumCaptureOwners();
+  assert.equal(desktopCapture.isDesktopCaptureBusy(), false);
+});
+
+it('does not block the watchdog forever when a grant has no owning webContents', () => {
+  const desktopCapture = loadDesktopCaptureWithMocks();
+  desktopCapture.recordGrantedDesktopCapture({ contents: undefined, processId: 1, routingId: 2 }, { source: { id: 'screen:0:0' } });
+  assert.equal(desktopCapture.isDesktopCaptureBusy(), false);
 });

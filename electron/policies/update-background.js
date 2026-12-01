@@ -40,12 +40,18 @@ function createBackgroundUpdateController({
   let applyTimer = null;
   let quietSince = null;
   let installing = false;
+  let downloadsInFlight = 0;
   let powerMonitor = null;
   let onResume = null;
   const handlers = {};
 
   function getState() {
     return { phase, version: readyVersion };
+  }
+
+  function isBusy() {
+    // A ready update also installs as a side effect of app.quit().
+    return installing || downloadsInFlight > 0 || phase !== 'idle';
   }
 
   function setPhase(nextPhase) {
@@ -93,9 +99,11 @@ function createBackgroundUpdateController({
     downloadStartedAt = now();
     setPhase('downloading');
     log.info?.('Background update available, downloading:', info?.version || '');
+    downloadsInFlight += 1;
     Promise.resolve()
       .then(() => autoUpdater.downloadUpdate())
-      .catch((error) => handlers.error(error));
+      .catch((error) => handlers.error(error))
+      .finally(() => { downloadsInFlight -= 1; });
   };
 
   handlers['update-not-available'] = () => {
@@ -205,6 +213,7 @@ function createBackgroundUpdateController({
     dispose,
     evaluateApply,
     getState,
+    isBusy,
     installNow,
     installPowerMonitor,
     start

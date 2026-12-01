@@ -11,7 +11,7 @@ const { createDesktopSettingsStore } = require('./desktop-settings');
 const { createLocaleController, t } = require('./localization');
 const { createCallControlsController } = require('./call-controls');
 const { createOverlayController } = require('./overlay');
-const { createDeepLinkController, resolveProtocolScheme } = require('./deep-links');
+const { createDeepLinkController, findDeepLinkArgument, resolveProtocolScheme } = require('./deep-links');
 const { createDiagnosticsController } = require('./diagnostics');
 const { getNativeAudioCapabilities, getNativeAudioState } = require('./native/audio');
 const { findNativeHotkeyHelper } = require('./native/hotkeys');
@@ -23,7 +23,7 @@ const { consumeRelaunchIntent, resolveStartHidden, writeRelaunchIntent } = requi
 const { createKeepAwakeController } = require('./keep-awake');
 const { getNativeCaptureCapabilities, getNativeCaptureState } = require('./native/capture');
 const { createBackgroundUpdateController } = require('./policies/update-background');
-const { runUpdateGate } = require('./policies/update-gate');
+const { isUpdateGateBusy, runUpdateGate } = require('./policies/update-gate');
 const { readBuildProfile, shouldRunUpdateGateState } = require('./policies/update-gate-policy');
 const {
   installMediaDeviceFilter,
@@ -38,6 +38,8 @@ const { WINDOW_BACKGROUND, buildDesktopLayoutCss } = require('./shell-theme');
 const {
   configureDesktopCaptureIpc,
   configureScreenPickerIpc,
+  clearChromiumCaptureOwners,
+  isDesktopCaptureBusy,
   recordGrantedDesktopCapture,
   takePendingDesktopCaptureSource
 } = require('./desktop-capture');
@@ -52,7 +54,8 @@ const { createDevDiagnosticsController } = require('./dev/diagnostics');
 const { createAppBootstrap } = require('./app/bootstrap');
 const { configureDesktopNotificationsIpc } = require('./notifications');
 const { configureDesktopIdleIpc } = require('./idle');
-const { configureProcessLoadIpc } = require('./process-load');
+const { configureProcessLoadIpc, createStartupTimings } = require('./process-load');
+const { createMemoryWatchdog } = require('./memory-watchdog');
 const { createDesktopHotkeyController } = require('./hotkeys');
 const { createNativeHotkeyBackend } = require('./native/hotkeys');
 const {
@@ -256,8 +259,11 @@ const callControls = createCallControlsController({ log });
 const systemEvents = createSystemEventsController({ isTrustedUrl, log });
 const updateBridge = createUpdateBridge({ isTrustedUrl, log });
 const backgroundThrottling = createBackgroundThrottlingController({ log });
+const isVoiceActive = () => desktopHotkeys.isVoiceActive() || callControls.getState().active;
 const syncVoiceBackgroundThrottling = () => {
-  backgroundThrottling.setVoiceActive(desktopHotkeys.isVoiceActive() || callControls.getState().active);
+  const active = isVoiceActive();
+  backgroundThrottling.setVoiceActive(active);
+  if (!active) clearChromiumCaptureOwners();
 };
 desktopHotkeys.onVoiceActiveChange(syncVoiceBackgroundThrottling);
 callControls.onStateChange(syncVoiceBackgroundThrottling);
@@ -326,7 +332,7 @@ const diagnostics = createDiagnosticsController({
     hotkeys: Boolean(findNativeHotkeyHelper({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath }).path)
   }),
   getUpdateState: () => backgroundUpdates?.getState?.() ?? null,
-  isVoiceActive: () => desktopHotkeys.isVoiceActive() || callControls.getState().active,
+  isVoiceActive,
   log,
   readBuildProfile,
   shell
@@ -341,13 +347,14 @@ windowLifecycle.setDiagnosticsActions({
   }
 });
 
+const protocolScheme = resolveProtocolScheme({ isPackaged: app.isPackaged, buildProfile });
 const deepLinks = createDeepLinkController({
   app,
   appUrl: APP_URL,
   dialog,
   getMainWindow: () => windowLifecycle.getMainWindow(),
   isTrustedFrame,
-  isVoiceActive: () => desktopHotkeys.isVoiceActive() || callControls.getState().active,
+  isVoiceActive,
   log,
   // macOS keeps running without windows; a link then opens a fresh one.
   onWindowMissing: () => {
@@ -357,7 +364,7 @@ const deepLinks = createDeepLinkController({
     });
   },
   restoreMainWindow: () => windowLifecycle.restoreMainWindow(),
-  scheme: resolveProtocolScheme({ isPackaged: app.isPackaged, buildProfile })
+  scheme: protocolScheme
 });
 
 function configureWindowIpc() {
@@ -413,6 +420,7 @@ function openAdmin(url) {
   });
 }
 
+const startupTimings = createStartupTimings();
 const appBootstrap = createAppBootstrap({
   openAdmin,
   classifyAppUrl,
@@ -442,6 +450,7 @@ const appBootstrap = createAppBootstrap({
   allowedSessionPermissions: ALLOWED_SESSION_PERMISSIONS,
   desktopLayoutCss: DESKTOP_LAYOUT_CSS,
   previewEnabled: PICKER_PREVIEW_ENABLED,
+  startupTimings,
   mainWindowArguments: nativeVoice ? [`--voice-room-native-voice-origin=${TRUSTED_ORIGIN}`] : [],
   onMainWindowCreated: (window) => {
     nativeVoice?.attachWindow(window);
@@ -464,6 +473,27 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  const portablePath = process.platform === 'win32' ? process.env.PORTABLE_EXECUTABLE_FILE : '';
+  const memoryWatchdog = createMemoryWatchdog({
+    app,
+    fs,
+    path,
+    settingsStore: desktopSettings,
+    getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+    getActivity: () => ({
+      callActive: isVoiceActive(),
+      captureActive: getNativeCaptureState().active || getNativeAudioState().active || isDesktopCaptureBusy(),
+      updateBusy: launchInProgress !== null || isUpdateGateBusy() || backgroundUpdates?.isBusy() === true
+    }),
+    isMainWindowVisible: windowLifecycle.isMainWindowVisible,
+    relaunchOptions: {
+      // Replaying the original deep link would override the tray relaunch intent.
+      args: process.argv.slice(1).filter((arg) => !findDeepLinkArgument([arg], protocolScheme)),
+      ...(portablePath ? { execPath: portablePath } : {})
+    },
+    log
+  });
+
   // macOS delivers links through open-url, possibly before the app is ready.
   app.on('open-url', (event, url) => {
     event.preventDefault();
@@ -475,9 +505,11 @@ if (!gotLock) {
     deepLinks.handleArgv(argv);
   });
 
-  const requestWindowQuit = () => windowLifecycle.requestQuit();
   app.on('before-quit', (event) => {
-    if (!nativeVoice?.handleQuit(event)) requestWindowQuit();
+    memoryWatchdog.stop();
+    if (nativeVoice?.handleQuit(event)) return;
+    windowLifecycle.requestQuit();
+    overlay.dispose();
   });
 
   // A GPU process crash (often a driver reset mid-game) freezes streams and can
@@ -499,7 +531,6 @@ if (!gotLock) {
   app.on('will-quit', () => {
     desktopHotkeys.dispose();
     keepAwake.dispose();
-    overlay.dispose();
     systemEvents.dispose();
     stopPerformanceLog?.();
     backgroundUpdates?.dispose();
@@ -582,6 +613,7 @@ if (!gotLock) {
   deepLinks.captureInitialArgv(process.argv);
 
   app.whenReady().then(() => {
+    startupTimings.mark('appReadyMs');
     localeController.initialize();
     configureMacApplicationMenu({ menu: Menu });
     localeController.configureIpc(ipcMain);
@@ -599,7 +631,7 @@ if (!gotLock) {
         powerMonitor,
         isTrustedFrame
       });
-      configureProcessLoadIpc({ ipcMain, app, os, isTrustedFrame });
+      configureProcessLoadIpc({ ipcMain, app, os, isTrustedFrame, startupTimings });
       configureDesktopNotificationsIpc({
         ipcMain,
         Notification,
@@ -637,6 +669,7 @@ if (!gotLock) {
       log.error('Application launch failed:', error);
       app.quit();
     });
+    if (!PICKER_PREVIEW_ENABLED) memoryWatchdog.start();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {

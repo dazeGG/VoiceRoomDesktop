@@ -74,6 +74,8 @@ module.exports = {
     'electron/native/hotkeys.js',
     'electron/idle.js',
     'electron/process-load.js',
+    'electron/memory-watchdog.js',
+    'electron/policies/memory-watchdog.js',
     'electron/attention.js',
     'electron/app-icon.js',
     'electron/autostart.js',

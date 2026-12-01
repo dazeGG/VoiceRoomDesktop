@@ -35,6 +35,7 @@ const FOREGROUND_CHANNEL = 'desktop-overlay:get-foreground';
 const ADD_GAME_CHANNEL = 'desktop-overlay:add-game';
 const REMOVE_GAME_CHANNEL = 'desktop-overlay:remove-game';
 const PREVIEW_MS = 8_000;
+const OVERLAY_HIDDEN_GRACE_MS = 2 * 60_000;
 // Settings poll the foreground every second; keep the watcher alive a bit longer
 // than that so a throttled background tab does not flap it.
 const FOREGROUND_LEASE_MS = 15_000;
@@ -59,10 +60,16 @@ function createOverlayController({
   processPid = process.pid,
   appUrl = '',
   createForegroundWatcher: createWatcher = createForegroundWatcher,
-  onGameModeChange = () => {}
+  onGameModeChange = () => {},
+  timers = { setTimeout, clearTimeout },
+  hiddenGraceMs = OVERLAY_HIDDEN_GRACE_MS
 }) {
   const settingsStore = createDesktopSettingsStore({ app, fs, log, path: pathModule });
   let overlayWindow = null;
+  let rendererReady = false;
+  let rendererSized = false;
+  let showRequested = false;
+  let hiddenTimer = null;
   let mainWindow = null;
   let mainListeners = [];
   let previewTimer = null;
@@ -205,7 +212,7 @@ function createOverlayController({
   }
 
   function sendState() {
-    if (!overlayWindow || overlayWindow.isDestroyed?.()) return;
+    if (!rendererReady || !overlayWindow || overlayWindow.isDestroyed?.()) return;
     overlayWindow.webContents?.send?.(STATE_CHANNEL, viewState());
   }
 
@@ -228,9 +235,9 @@ function createOverlayController({
   }
 
   function ensureWindow() {
-    if (overlayWindow && !overlayWindow.isDestroyed?.()) return overlayWindow;
+    if (overlayWindow && !overlayWindow.isDestroyed?.()) return;
 
-    overlayWindow = new BrowserWindow({
+    const window = new BrowserWindow({
       alwaysOnTop: true,
       autoHideMenuBar: true,
       // Transparent window chrome so the game shows through. Not a kit surface.
@@ -259,42 +266,80 @@ function createOverlayController({
         sandbox: true
       }
     });
+    overlayWindow = window;
 
-    overlayWindow.setMenuBarVisibility?.(false);
+    window.setMenuBarVisibility?.(false);
     applyAlwaysOnTop();
     // The HUD never takes input: every click goes to the game underneath.
-    overlayWindow.setIgnoreMouseEvents?.(true, { forward: true });
+    window.setIgnoreMouseEvents?.(true, { forward: true });
 
-    overlayWindow.on?.('close', (event) => {
-      if (disposing) return;
+    window.on?.('close', (event) => {
+      if (disposing || overlayWindow !== window) return;
       event.preventDefault?.();
       hideWindow();
     });
 
-    overlayWindow.once?.('closed', () => {
-      overlayWindow = null;
+    window.once?.('closed', () => {
+      if (overlayWindow === window) clearWindowState();
     });
 
-    overlayWindow.loadFile(pathModule.join(__dirname, 'ui/overlay.html'), { query: { locale: getLocale() } }).catch((error) => {
-      log.warn?.('Failed to load overlay window:', error);
+    window.on?.('hide', () => {
+      if (overlayWindow !== window) return;
+      showRequested = false;
+      scheduleHiddenDisposal(window);
     });
-    return overlayWindow;
+    window.on?.('show', () => {
+      if (overlayWindow === window) clearHiddenTimer();
+    });
+    scheduleHiddenDisposal(window);
+
+    window.loadFile(pathModule.join(__dirname, 'ui/overlay.html'), { query: { locale: getLocale() } }).catch((error) => {
+      if (overlayWindow !== window) return;
+      log.warn?.('Failed to load overlay window:', error);
+      disposeWindow();
+    });
+  }
+
+  function clearHiddenTimer() {
+    if (hiddenTimer !== null) timers.clearTimeout(hiddenTimer);
+    hiddenTimer = null;
+  }
+
+  function scheduleHiddenDisposal(window) {
+    if (hiddenTimer !== null) return;
+    hiddenTimer = timers.setTimeout(() => {
+      hiddenTimer = null;
+      if (overlayWindow === window && !window.isVisible?.()) disposeWindow();
+    }, hiddenGraceMs);
+    hiddenTimer?.unref?.();
   }
 
   function hideWindow() {
-    if (!overlayWindow || overlayWindow.isDestroyed?.()) return;
-    overlayWindow.hide?.();
+    showRequested = false;
+    const window = overlayWindow;
+    if (!window || window.isDestroyed?.()) return;
+    if (window.isVisible?.()) window.hide?.();
+    scheduleHiddenDisposal(window);
   }
 
   function showWindow() {
-    const window = ensureWindow();
+    showRequested = true;
+    ensureWindow();
+    revealWindow();
+  }
+
+  function revealWindow() {
+    const window = overlayWindow;
+    if (!showRequested || !rendererReady || !window || window.isDestroyed?.()) return;
+    // The first state is rendered and measured before the window becomes visible.
+    if (!rendererSized && viewState().participants.length > 0) return;
     positionWindow();
     applyAlwaysOnTop();
-    sendState();
     if (window.isVisible?.() !== true) {
       if (typeof window.showInactive === 'function') window.showInactive();
       else window.show?.();
     }
+    if (window.isVisible?.()) clearHiddenTimer();
     // Games that make their own window topmost can cover the HUD; raise it again
     // on every foreground report while it is shown.
     window.moveTop?.();
@@ -304,7 +349,7 @@ function createOverlayController({
   // while the settings screen is asking which window is in front.
   function watcherWanted() {
     if (disposing) return false;
-    if (foregroundLease) return true;
+    if (foregroundLease !== null) return true;
     return callControls.getState().active === true;
   }
 
@@ -363,22 +408,24 @@ function createOverlayController({
   }
 
   function clearPreview() {
-    if (previewTimer) {
-      clearTimeout(previewTimer);
+    if (previewTimer !== null) {
+      timers.clearTimeout(previewTimer);
       previewTimer = null;
     }
     previewing = false;
   }
 
   function startPreview() {
+    if (disposing) return { ok: false, previewMs: 0, settings: getSettings() };
     clearPreview();
     previewing = true;
     syncWindow();
-    previewTimer = setTimeout(() => {
+    previewTimer = timers.setTimeout(() => {
       previewTimer = null;
       previewing = false;
       syncWindow();
     }, PREVIEW_MS);
+    previewTimer?.unref?.();
     return { ok: true, previewMs: PREVIEW_MS, settings: getSettings() };
   }
 
@@ -393,6 +440,7 @@ function createOverlayController({
   function setSnapshot(payload) {
     snapshot = sanitizeOverlaySnapshot(payload, { baseUrl: appUrl });
     sendState();
+    if (!rendererSized && snapshot.participants.length === 0) revealWindow();
     return snapshot;
   }
 
@@ -408,6 +456,7 @@ function createOverlayController({
       ['show', sync],
       ['closed', () => {
         if (mainWindow === window) mainWindow = null;
+        clearPreview();
         disposeWindow();
       }]
     ];
@@ -425,9 +474,17 @@ function createOverlayController({
     mainWindow = null;
   }
 
+  function clearWindowState() {
+    clearHiddenTimer();
+    overlayWindow = null;
+    rendererReady = false;
+    rendererSized = false;
+    showRequested = false;
+  }
+
   function disposeWindow() {
     const window = overlayWindow;
-    overlayWindow = null;
+    clearWindowState();
     if (!window || window.isDestroyed?.()) return;
     try {
       window.destroy?.();
@@ -456,12 +513,13 @@ function createOverlayController({
   }
 
   function leaseForeground() {
-    if (foregroundLease) clearTimeout(foregroundLease);
-    foregroundLease = setTimeout(() => {
+    if (disposing) return;
+    if (foregroundLease !== null) timers.clearTimeout(foregroundLease);
+    foregroundLease = timers.setTimeout(() => {
       foregroundLease = null;
       syncWindow();
     }, FOREGROUND_LEASE_MS);
-    foregroundLease.unref?.();
+    foregroundLease?.unref?.();
     syncWindow();
   }
 
@@ -501,10 +559,12 @@ function createOverlayController({
   }
 
   function dispose() {
+    if (disposing) return;
     disposing = true;
+    unsubscribeCallState();
     clearPreview();
-    if (foregroundLease) {
-      clearTimeout(foregroundLease);
+    if (foregroundLease !== null) {
+      timers.clearTimeout(foregroundLease);
       foregroundLease = null;
     }
     watcher.stop?.();
@@ -522,7 +582,8 @@ function createOverlayController({
     };
 
     const assertOverlaySender = (event) => {
-      if (!isOverlayHtmlUrl(event.senderFrame?.url || event.sender?.getURL?.() || '')) {
+      if (!overlayWindow || event.sender !== overlayWindow.webContents
+        || !isOverlayHtmlUrl(event.senderFrame?.url || event.sender?.getURL?.() || '')) {
         throw new Error('Overlay actions are only available from the overlay window.');
       }
     };
@@ -549,13 +610,19 @@ function createOverlayController({
 
     ipcMain.handle(READY_CHANNEL, (event) => {
       assertOverlaySender(event);
+      rendererReady = true;
       sendState();
+      revealWindow();
       return { ok: true };
     });
 
     ipcMain.handle(SIZE_CHANNEL, (event, size) => {
       assertOverlaySender(event);
       setContentSize(size);
+      if (!rendererSized) {
+        rendererSized = true;
+        revealWindow();
+      }
       return { ok: true };
     });
 
@@ -581,7 +648,11 @@ function createOverlayController({
     });
   }
 
-  callControls.onStateChange(() => {
+  const unsubscribeCallState = callControls.onStateChange(({ active }) => {
+    if (!active) {
+      clearPreview();
+      disposeWindow();
+    }
     syncWindow();
     sendState();
   });
@@ -609,6 +680,7 @@ module.exports = {
   ADD_GAME_CHANNEL,
   FOREGROUND_CHANNEL,
   GET_CHANNEL,
+  OVERLAY_HIDDEN_GRACE_MS,
   PREVIEW_CHANNEL,
   PREVIEW_MS,
   READY_CHANNEL,

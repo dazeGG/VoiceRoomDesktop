@@ -13,7 +13,7 @@ function resolveStartHidden({
   startMinimized = false,
   relaunchIntent = null
 } = {}) {
-  if (relaunchIntent?.startHidden === true) return true;
+  if (typeof relaunchIntent?.startHidden === 'boolean') return relaunchIntent.startHidden;
   if (argv.includes(HIDDEN_LAUNCH_ARG)) return true;
   // macOS login items cannot carry arguments; ask the OS whether this launch
   // came from the login item and apply the stored preference.

@@ -105,6 +105,7 @@ describe('background update controller', () => {
 
     assert.equal(updater.autoDownload, false);
     assert.equal(updater.autoInstallOnAppQuit, true);
+    assert.equal(controller.isBusy(), false);
 
     clock.advance(CHECK_INTERVAL_MS - 1);
     await flush();
@@ -114,6 +115,7 @@ describe('background update controller', () => {
     await flush();
     assert.equal(updater.checks, 1);
     assert.deepEqual(controller.getState(), { phase: 'idle', version: '' });
+    assert.equal(controller.isBusy(), false);
 
     clock.advance(CHECK_INTERVAL_MS);
     await flush();
@@ -141,10 +143,12 @@ describe('background update controller', () => {
     controller.start();
 
     clock.advance(CHECK_INTERVAL_MS);
+    assert.equal(controller.isBusy(), true);
     await flush();
 
     assert.equal(updater.downloads, 1);
     assert.deepEqual(controller.getState(), { phase: 'ready', version: '1.3.0' });
+    assert.equal(controller.isBusy(), true);
     assert.deepEqual(events.filter(([kind]) => kind === 'state').map(([, phase]) => phase), [
       'checking',
       'downloading',
@@ -155,6 +159,23 @@ describe('background update controller', () => {
     await flush();
     assert.equal(updater.checks, 1, 'a downloaded update is not checked again');
     assert.deepEqual(updater.installs, []);
+  });
+
+  it('blocks watchdog restarts while the download promise remains in flight after an error event', async () => {
+    const updater = createUpdater();
+    let finishDownload;
+    updater.downloadUpdate = () => new Promise((resolve) => { finishDownload = resolve; });
+    const { clock, controller } = createHarness({ updater });
+    controller.start();
+    clock.advance(CHECK_INTERVAL_MS);
+    await flush();
+    assert.equal(controller.isBusy(), true);
+    updater.emit('error', new Error('network error'));
+    assert.equal(controller.getState().phase, 'idle');
+    assert.equal(controller.isBusy(), true);
+    finishDownload();
+    await flush();
+    assert.equal(controller.isBusy(), false);
   });
 
   it('installs a ready update only after the app stays in the tray without voice', async () => {

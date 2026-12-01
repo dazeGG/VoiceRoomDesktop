@@ -38,6 +38,18 @@ describe('resolveStartHidden', () => {
     assert.equal(resolveStartHidden({ platform: 'win32', relaunchIntent: { startHidden: true } }), true);
     assert.equal(resolveStartHidden({ platform: 'win32', relaunchIntent: { startHidden: false } }), false);
   });
+
+  it('keeps a visible relaunch visible even when the previous process started at login', () => {
+    assert.equal(resolveStartHidden({
+      argv: [HIDDEN_LAUNCH_ARG], platform: 'win32', relaunchIntent: { startHidden: false }
+    }), false);
+    assert.equal(resolveStartHidden({
+      platform: 'darwin',
+      loginItemSettings: { wasOpenedAtLogin: true },
+      startMinimized: true,
+      relaunchIntent: { startHidden: false }
+    }), false);
+  });
 });
 
 describe('relaunch intent file', () => {

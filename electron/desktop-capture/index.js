@@ -317,6 +317,8 @@ function configureScreenPickerIpc() {
 module.exports = {
   configureDesktopCaptureIpc,
   configureScreenPickerIpc,
+  clearChromiumCaptureOwners: desktopCaptureState.clearChromiumCaptureOwners,
+  isDesktopCaptureBusy: desktopCaptureState.isDesktopCaptureBusy,
   recordGrantedDesktopCapture: desktopCaptureState.recordGrantedDesktopCapture,
   takePendingDesktopCaptureSource: desktopCaptureState.takePendingDesktopCaptureSource
 };

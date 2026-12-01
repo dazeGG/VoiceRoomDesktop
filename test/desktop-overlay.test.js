@@ -7,7 +7,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 const { createCallControlsController } = require('../electron/call-controls');
-const { createOverlayController, STATE_CHANNEL } = require('../electron/overlay');
+const { createLocaleController } = require('../electron/localization');
+const {
+  createOverlayController, OVERLAY_HIDDEN_GRACE_MS, PREVIEW_MS, READY_CHANNEL, SIZE_CHANNEL, STATE_CHANNEL
+} = require('../electron/overlay');
 
 class FakeWebContents extends EventEmitter {
   constructor() {
@@ -59,8 +62,10 @@ class FakeWindow extends EventEmitter {
   setIgnoreMouseEvents(ignore, options) { this.ignoreMouse.push([ignore, options]); }
   setFocusable(focusable) { this.focusable = focusable; }
   setMenuBarVisibility() {}
-  loadFile(filePath) {
+  loadFile(filePath, options) {
     this.loaded = filePath;
+    this.loadOptions = options;
+    this.onLoad?.();
     return Promise.resolve();
   }
 }
@@ -100,10 +105,33 @@ class FakeMainWindow extends EventEmitter {
 
 const VOICE_ROOM_PID = 1;
 
-function createHarness(t, { backend, screenToDipRect, onGameModeChange } = {}) {
+function createHarness(t, { backend, screenToDipRect, onGameModeChange, autoReady = true } = {}) {
   const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-room-overlay-'));
   t.after(() => fs.rmSync(userDataPath, { force: true, recursive: true }));
   const windows = [];
+  const handlers = new Map();
+  const invokeFromOverlay = (window, channel, ...args) =>
+    handlers.get(channel)({ sender: window.webContents }, ...args);
+  const jobs = new Map();
+  let time = 0;
+  let nextTimer = 0;
+  const timers = {
+    setTimeout(run, delay) {
+      jobs.set(nextTimer, { at: time + delay, run });
+      return nextTimer++;
+    },
+    clearTimeout(id) { jobs.delete(id); }
+  };
+  function advance(ms) {
+    const target = time + ms;
+    for (let next; (next = [...jobs.entries()].sort((a, b) => a[1].at - b[1].at)[0]) && next[1].at <= target;) {
+      const [id, { at, run }] = next;
+      time = at;
+      jobs.delete(id);
+      run();
+    }
+    time = target;
+  }
   const watcher = {
     running: false,
     ...(backend ? { getStatus: () => ({ backend, failures: 0, running: watcher.running }) } : {}),
@@ -115,6 +143,12 @@ function createHarness(t, { backend, screenToDipRect, onGameModeChange } = {}) {
   const controller = createOverlayController({
     BrowserWindow: function BrowserWindow(options) {
       const window = new FakeWindow(options);
+      if (autoReady) {
+        window.onLoad = () => {
+          invokeFromOverlay(window, READY_CHANNEL);
+          invokeFromOverlay(window, SIZE_CHANNEL, { height: 48, width: 52 });
+        };
+      }
       windows.push(window);
       return window;
     },
@@ -131,6 +165,7 @@ function createHarness(t, { backend, screenToDipRect, onGameModeChange } = {}) {
     path,
     platform: 'win32',
     processPid: VOICE_ROOM_PID,
+    timers,
     screen: {
       getCursorScreenPoint: () => ({ x: 10, y: 10 }),
       getDisplayMatching: () => ({ scaleFactor: 1, workArea: { height: 1080, width: 1920, x: 0, y: 0 } }),
@@ -139,8 +174,12 @@ function createHarness(t, { backend, screenToDipRect, onGameModeChange } = {}) {
       ...(screenToDipRect ? { screenToDipRect } : {})
     }
   });
+  controller.configureIpc({
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    isTrustedFrame: () => true
+  });
   t.after(() => controller.dispose());
-  return { callControls, controller, watcher, windows };
+  return { advance, callControls, controller, invokeFromOverlay, jobs, watcher, windows };
 }
 
 function lastState(window) {
@@ -374,8 +413,8 @@ describe('desktop overlay controller', () => {
     assert.equal(windows[0].focused, false);
   });
 
-  it('hides the overlay and stops watching windows when the call ends', (t) => {
-    const { callControls, controller, watcher, windows } = createHarness(t);
+  it('destroys the overlay immediately and clears its timer when the call ends', (t) => {
+    const { callControls, controller, jobs, watcher, windows } = createHarness(t);
     controller.attachMainWindow(new FakeMainWindow());
     const sender = new FakeSender();
     callControls.setState(sender, { active: true, roomId: 'abc123', roomName: 'Гостиная' });
@@ -385,10 +424,100 @@ describe('desktop overlay controller', () => {
     controller.handleForeground(CHROME);
     assert.equal(windows[0].visible, false);
 
-    controller.handleForeground(CS2);
     callControls.setState(sender, { active: false });
-    assert.equal(windows[0].visible, false);
+    assert.equal(windows[0].destroyed, true);
+    assert.equal(jobs.size, 0);
     assert.equal(watcher.running, false);
+  });
+
+  it('destroys the renderer after one continuous hidden period while keeping the game watcher', (t) => {
+    const { advance, callControls, controller, watcher, windows } = createHarness(t);
+    const main = new FakeMainWindow();
+    controller.attachMainWindow(main);
+    main.blur();
+    callControls.setState(new FakeSender(), { active: true });
+    watcher.report(CS2);
+    controller.setSettings({ enabled: false });
+    advance(OVERLAY_HIDDEN_GRACE_MS - 1);
+    watcher.report(CS2);
+    assert.equal(windows[0].destroyed, false);
+    advance(1);
+    assert.equal(windows[0].destroyed, true);
+    assert.equal(watcher.running, true);
+    assert.equal(controller.isGameMode(), true);
+  });
+
+  it('cancels the hidden timer when the overlay is shown again', (t) => {
+    const { advance, callControls, controller, jobs, watcher, windows } = createHarness(t);
+    controller.attachMainWindow(new FakeMainWindow());
+    callControls.setState(new FakeSender(), { active: true });
+    watcher.report(CS2);
+    watcher.report(CHROME);
+    advance(OVERLAY_HIDDEN_GRACE_MS - 1);
+    watcher.report(CS2);
+    assert.equal(jobs.size, 0);
+    advance(OVERLAY_HIDDEN_GRACE_MS);
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].visible, true);
+    assert.equal(windows[0].destroyed, false);
+  });
+
+  it('starts the grace period when a window close request hides the overlay', (t) => {
+    const { advance, callControls, controller, watcher, windows } = createHarness(t);
+    controller.attachMainWindow(new FakeMainWindow());
+    callControls.setState(new FakeSender(), { active: true });
+    watcher.report(CS2);
+    const overlay = windows[0];
+    let prevented = false;
+    overlay.emit('close', { preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(overlay.visible, false);
+    assert.equal(overlay.destroyed, false);
+    advance(OVERLAY_HIDDEN_GRACE_MS);
+    assert.equal(overlay.destroyed, true);
+  });
+
+  it('releases a renderer that never completes its initial handshake', (t) => {
+    const { advance, callControls, controller, watcher, windows } = createHarness(t, { autoReady: false });
+    controller.attachMainWindow(new FakeMainWindow());
+    callControls.setState(new FakeSender(), { active: true });
+    watcher.report(CS2);
+    assert.equal(windows[0].visible, false);
+    advance(OVERLAY_HIDDEN_GRACE_MS);
+    assert.equal(windows[0].destroyed, true);
+  });
+
+  it('replays the latest state and locale and waits for sizing when recreated', (t) => {
+    const { advance, callControls, controller, invokeFromOverlay, watcher, windows } =
+      createHarness(t, { autoReady: false });
+    const locales = createLocaleController({ app: {}, settingsStore: { patch() {} } });
+    const previousLocale = locales.get();
+    t.after(() => locales.set(previousLocale));
+    controller.attachMainWindow(new FakeMainWindow());
+    callControls.setState(new FakeSender(), { active: true });
+    watcher.report(CS2);
+    const first = windows[0];
+    invokeFromOverlay(first, READY_CHANNEL);
+    assert.equal(first.visible, true);
+    watcher.report(CHROME);
+    advance(OVERLAY_HIDDEN_GRACE_MS);
+    assert.equal(first.destroyed, true);
+
+    locales.set('fr');
+    controller.setSettings({ anchor: 'bottom-right', avatarSize: 'large' });
+    controller.setSnapshot({ participants: [{ id: 'alice', name: 'Alice', speaking: true }] });
+    watcher.report(CS2);
+    const second = windows[1];
+    assert.equal(second.visible, false);
+    assert.deepEqual(second.loadOptions.query, { locale: 'fr' });
+    assert.throws(() => invokeFromOverlay(first, SIZE_CHANNEL, { width: 900, height: 600 }), /overlay window/);
+    invokeFromOverlay(second, READY_CHANNEL);
+    assert.equal(lastState(second).participants[0].name, 'Alice');
+    assert.deepEqual(lastState(second).settings, { anchor: 'bottom-right', avatarSize: 'large', showNames: true });
+    assert.equal(second.visible, false);
+    invokeFromOverlay(second, SIZE_CHANNEL, { width: 200, height: 50 });
+    assert.equal(second.visible, true);
+    assert.deepEqual(second.bounds, { width: 200, height: 50, x: 1704, y: 1014 });
   });
 
   it('keeps the overlay over a background game until it is covered, minimized or closed', (t) => {
@@ -508,12 +637,19 @@ describe('desktop overlay controller', () => {
   });
 
   it('previews sample participants when nobody is in a call', (t) => {
-    const { controller, windows } = createHarness(t);
+    const { advance, controller, jobs, windows } = createHarness(t);
     controller.attachMainWindow(new FakeMainWindow());
     controller.startPreview();
     assert.equal(windows[0].visible, true);
     const state = lastState(windows[0]);
     assert.equal(state.participants.length, 2);
     assert.deepEqual(state.participants.map((participant) => participant.speaking), [true, false]);
+    advance(PREVIEW_MS);
+    assert.equal(windows[0].visible, false);
+    assert.equal(jobs.size, 1);
+    controller.dispose();
+    controller.startPreview();
+    controller.getForeground();
+    assert.equal(jobs.size, 0);
   });
 });

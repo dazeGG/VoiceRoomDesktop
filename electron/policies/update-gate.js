@@ -17,6 +17,12 @@ const CHECK_TIMEOUT_MS = 30_000;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
 let updateGateConfigured = false;
 let activeGateSession = null;
+let downloadsInFlight = 0;
+let installing = false;
+
+function isUpdateGateBusy() {
+  return downloadsInFlight > 0 || installing;
+}
 
 function shouldRunUpdateGate(options = {}) {
   const shouldRun = shouldRunUpdateGateState({
@@ -207,10 +213,14 @@ function runUpdateGate(options = {}) {
           handleUpdateFailure(new Error('Update download timed out.'));
         }, DOWNLOAD_TIMEOUT_MS);
         downloadTimer.unref?.();
-        autoUpdater.downloadUpdate().catch((error) => {
-          log.error('Update download failed:', error);
-          handleUpdateFailure(error);
-        });
+        downloadsInFlight += 1;
+        Promise.resolve()
+          .then(() => autoUpdater.downloadUpdate())
+          .catch((error) => {
+            log.error('Update download failed:', error);
+            return handleUpdateFailure(error);
+          })
+          .finally(() => { downloadsInFlight -= 1; });
       },
       'update-not-available': () => {
         finish({ ok: true });
@@ -224,6 +234,7 @@ function runUpdateGate(options = {}) {
         });
       },
       'update-downloaded': () => {
+        installing = true;
         clearTimers();
         sendState(splash, {
           blocked: false,
@@ -276,6 +287,7 @@ function runUpdateGate(options = {}) {
 }
 
 module.exports = {
+  isUpdateGateBusy,
   runUpdateGate,
   shouldRunUpdateGate
 };

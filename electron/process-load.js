@@ -1,5 +1,7 @@
 'use strict';
 
+const { summarizeAppMetrics } = require('./diagnostics');
+
 // How much of the computer VoiceRoom itself uses, apart from everything else
 // running (a game). The page reads two running totals and takes its own
 // differences, so nothing here keeps a measuring interval of its own:
@@ -13,13 +15,30 @@
 
 const CHANNEL = 'desktop-load:get';
 
-function createProcessLoad({ getAppMetrics, cpus }) {
+function createStartupTimings({ uptime = process.uptime } = {}) {
+  const marks = {
+    appReadyMs: null,
+    mainWindowCreatedMs: null,
+    mainWindowReadyToShowMs: null,
+    appDidFinishLoadMs: null
+  };
+  return {
+    mark(name) {
+      if (marks[name] === null) marks[name] = Math.round(uptime() * 1000);
+    },
+    read: () => ({ ...marks })
+  };
+}
+
+function memoryOnly({ cpuPercent, ...memory }) {
+  return memory;
+}
+
+function createProcessLoad({ getAppMetrics, cpus, startupTimings = createStartupTimings() }) {
   const lastByPid = new Map();
   let exitedMs = 0;
 
-  function appCpuMs() {
-    const list = getAppMetrics();
-    const metrics = Array.isArray(list) ? list : [];
+  function appCpuMs(metrics) {
     const seen = new Map();
     for (const metric of metrics) {
       const pid = metric?.pid;
@@ -54,20 +73,29 @@ function createProcessLoad({ getAppMetrics, cpus }) {
 
   function read() {
     const system = systemTimes();
+    const list = getAppMetrics();
+    const metrics = Array.isArray(list) ? list : [];
+    const { byType, ...total } = summarizeAppMetrics(metrics, { roundMemory: false });
     return {
-      appCpuMs: Math.round(appCpuMs()),
+      appCpuMs: Math.round(appCpuMs(metrics)),
       systemBusyMs: Math.round(system.busy),
-      systemTotalMs: Math.round(system.total)
+      systemTotalMs: Math.round(system.total),
+      memory: {
+        byType: Object.fromEntries(Object.entries(byType).map(([type, entry]) => [type, memoryOnly(entry)])),
+        total: memoryOnly(total)
+      },
+      startup: startupTimings.read()
     };
   }
 
   return { read };
 }
 
-function configureProcessLoadIpc({ ipcMain, app, os, isTrustedFrame }) {
+function configureProcessLoadIpc({ ipcMain, app, os, isTrustedFrame, startupTimings }) {
   const load = createProcessLoad({
     getAppMetrics: () => app.getAppMetrics(),
-    cpus: () => os.cpus()
+    cpus: () => os.cpus(),
+    startupTimings
   });
   ipcMain.handle(CHANNEL, (event) => {
     if (!isTrustedFrame(event.senderFrame)) {
@@ -80,5 +108,6 @@ function configureProcessLoadIpc({ ipcMain, app, os, isTrustedFrame }) {
 module.exports = {
   CHANNEL,
   configureProcessLoadIpc,
-  createProcessLoad
+  createProcessLoad,
+  createStartupTimings
 };

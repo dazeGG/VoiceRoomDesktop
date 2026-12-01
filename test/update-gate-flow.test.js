@@ -307,9 +307,13 @@ describe('runUpdateGate updater failure flow', () => {
       updater.checkForUpdates = async () => {
         updater.emit('update-available');
       };
-      updater.downloadUpdate = async () => {
-        updater.emit('update-downloaded');
-      };
+      let finishDownload;
+      updater.downloadUpdate = () => new Promise((resolve) => {
+        finishDownload = () => {
+          updater.emit('update-downloaded');
+          resolve();
+        };
+      });
 
       global.setTimeout = (handler, timeout, ...args) => {
         if (timeout === 400) {
@@ -328,9 +332,12 @@ describe('runUpdateGate updater failure flow', () => {
       });
 
       await flush();
+      assert.equal(gate.isUpdateGateBusy(), true);
+      finishDownload();
       await flush();
 
       assert.deepEqual(updater.quitAndInstallCalls, [[true, true]]);
+      assert.equal(gate.isUpdateGateBusy(), true);
       const race = await Promise.race([
         resultPromise.then(() => 'resolved'),
         new Promise((resolve) => setTimeout(() => resolve('pending'), 20))

@@ -81,14 +81,15 @@ function roundTo(value, digits) {
 // app.getAppMetrics(): CPU is a percentage of one core since the previous
 // reading, memory the working set. The native helpers are separate executables
 // and not part of it.
-function summarizeAppMetrics(metrics) {
+function summarizeAppMetrics(metrics, { roundMemory = true } = {}) {
   const list = Array.isArray(metrics) ? metrics : [];
-  const byType = {};
+  const byType = new Map();
   let cpuPercent = 0;
-  let memoryKb = 0;
+  const total = { memoryMb: 0 };
   for (const metric of list) {
     const type = typeof metric?.type === 'string' && HEALTH_TOKEN_PATTERN.test(metric.type) ? metric.type : 'Unknown';
-    const entry = byType[type] || (byType[type] = { count: 0, cpuPercent: 0, memoryMb: 0 });
+    if (!byType.has(type)) byType.set(type, { count: 0, cpuPercent: 0, memoryMb: 0 });
+    const entry = byType.get(type);
     entry.count += 1;
     const cpu = Number(metric?.cpu?.percentCPUUsage);
     if (Number.isFinite(cpu) && cpu >= 0) {
@@ -98,18 +99,28 @@ function summarizeAppMetrics(metrics) {
     const memory = Number(metric?.memory?.workingSetSize);
     if (Number.isFinite(memory) && memory >= 0) {
       entry.memoryMb += memory / 1024;
-      memoryKb += memory;
+      total.memoryMb += memory / 1024;
+    }
+    const privateKb = metric?.memory?.privateBytes;
+    if (Number.isFinite(privateKb) && privateKb >= 0) {
+      entry.privateMemoryMb = (entry.privateMemoryMb ?? 0) + privateKb / 1024;
+      total.privateMemoryMb = (total.privateMemoryMb ?? 0) + privateKb / 1024;
     }
   }
-  for (const entry of Object.values(byType)) {
+  for (const entry of byType.values()) {
     entry.cpuPercent = roundTo(entry.cpuPercent, 1);
-    entry.memoryMb = Math.round(entry.memoryMb);
+  }
+  if (roundMemory) {
+    for (const entry of [...byType.values(), total]) {
+      entry.memoryMb = Math.round(entry.memoryMb);
+      if (entry.privateMemoryMb !== undefined) entry.privateMemoryMb = Math.round(entry.privateMemoryMb);
+    }
   }
   return {
-    byType,
+    byType: Object.fromEntries(byType),
     count: list.length,
     cpuPercent: roundTo(cpuPercent, 1),
-    memoryMb: Math.round(memoryKb / 1024)
+    ...total
   };
 }
 

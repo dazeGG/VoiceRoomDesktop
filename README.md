@@ -242,6 +242,8 @@ await window.voiceRoomDesktopOverlay.setSnapshot({
 
 The HUD never takes input: every click goes to the game, and there is no overlay hotkey. Game detection runs only during a call or while the settings screen asks for it. It uses the native `VoiceRoomForeground.exe` helper, which reacts to window events (focus, move, resize, minimize) instead of polling and reports per-monitor DPI-aware bounds, so the HUD lands on the game on scaled monitors too. When the helper is missing or keeps dying before its first report, the shell falls back to the older PowerShell poller (`native/overlay/windows/foreground.ps1`); `VOICE_ROOM_NATIVE_FOREGROUND=0` forces that fallback. The HUD raises itself again on every report and after a GPU process restart, so a game that makes its own window topmost does not bury it. Overlay preferences live in `desktop-settings.json` next to autostart.
 
+The shell releases the overlay window after two continuous minutes hidden or as soon as the call ends. It recreates the window when needed and restores the current participants, settings, and language.
+
 ## Window size and position
 
 The main window reopens with its last size, position and maximized state (stored in `window-state.json` in the user data folder). Fullscreen is not restored. When the saved position is no longer visible — a disconnected monitor, a smaller display — the window keeps its size (shrunk to fit if needed) and is centered on the primary display.
@@ -260,6 +262,24 @@ const info = await window.voiceRoomDesktopDiagnostics.getInfo(); // structured d
 The summary lists the app version, channel and package type, Electron/Chromium/Node versions, OS, locale, GPU feature status, native helper availability, stream health (native capture and stream audio state, helper restarts, how the last capture ended), overlay state (watcher backend, visibility, detected game's file name), GPU process crashes since launch, Chromium process CPU and memory by process type (`app.getAppMetrics()`; CPU is a percentage of one core since the previous reading, and the native helpers are not included), update and autostart state, whether voice is active, and the user and room ids from `setContext`. It never includes file paths or the OS user name.
 
 For measurements, `VOICE_ROOM_PERF_LOG=1` writes one `Performance: voice=…, processes: …` line to the log every 10 seconds. That makes it easy to compare a call, the tray or a game before and after a change.
+
+### Desktop load API
+
+The configured VoiceRoom site can call `await window.voiceRoomDesktopLoad.read()`. The response contains:
+
+- `appCpuMs`, `systemBusyMs`, and `systemTotalMs` are cumulative CPU counters. Divide the change in `appCpuMs` by the change in `systemTotalMs` to get VoiceRoom's share of CPU time.
+- `memory.byType` groups the current Chromium processes by Electron process type. Each entry and `memory.total` contain `count` and `memoryMb` (summed working set). They also include `privateMemoryMb` when Electron reports private bytes. Memory values use 1,024 KB per MB and cover only Electron processes.
+- `startup` contains `appReadyMs`, `mainWindowCreatedMs`, `mainWindowReadyToShowMs`, and `appDidFinishLoadMs` for the first successful load of the configured VoiceRoom site in the main window. Each mark is recorded once in milliseconds from process start and is `null` until it occurs.
+
+The shell exposes these readings locally. The hosted app can aggregate them into percentiles through its own analytics.
+
+### Idle memory watchdog
+
+Every five minutes, the shell checks the total working set of its Electron processes. Two consecutive samples above 4,096 MB can trigger a silent restart. VoiceRoom must have been running for at least one hour, the system must have been idle for at least 30 minutes, and no call, capture, or update may be in progress. A downloaded update awaiting installation also blocks the watchdog.
+
+The watchdog checks native capture sessions directly. After a Chromium display capture grant, it conservatively waits until the granting document is replaced or closed because Electron does not report when the outgoing share ends.
+
+The shell keeps the window visible or hidden in the tray across the restart and records the last watchdog restart in local desktop settings for a 24-hour cooldown. Set `VOICE_ROOM_MEMORY_WATCHDOG_MB` to override the memory threshold in MB or to `0` to disable the watchdog. Decisions are recorded in the local log.
 
 ## Supported platforms
 

@@ -17,12 +17,14 @@ body {
   app-region: drag;
 }
 
+/* The same inset on both sides keeps the title centred on the whole window, not on
+   the space left of the caption buttons (or right of the traffic lights). */
 html.is-macos .app-topbar {
-  padding-left: 78px;
+  padding-inline: 78px;
 }
 
 html.is-windows .app-topbar {
-  padding-right: 140px;
+  padding-inline: 140px;
 }
 
 .app-topbar-title {

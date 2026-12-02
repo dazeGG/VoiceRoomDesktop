@@ -277,7 +277,7 @@ The shell exposes these readings locally. The hosted app can aggregate them into
 
 Every five minutes, the shell checks the total working set of its Electron processes. Two consecutive samples above 4,096 MB can trigger a silent restart. VoiceRoom must have been running for at least one hour, the system must have been idle for at least 30 minutes, and no call, capture, or update may be in progress. A downloaded update awaiting installation also blocks the watchdog.
 
-The watchdog checks native capture sessions directly. After a Chromium display capture grant, it conservatively waits until the granting document is replaced or closed because Electron does not report when the outgoing share ends.
+The watchdog checks native capture sessions directly. Electron does not report when an outgoing Chromium display share ends, so after a grant the watchdog waits until the call ends or the granting document is replaced or closed.
 
 The shell keeps the window visible or hidden in the tray across the restart and records the last watchdog restart in local desktop settings for a 24-hour cooldown. Set `VOICE_ROOM_MEMORY_WATCHDOG_MB` to override the memory threshold in MB or to `0` to disable the watchdog. Decisions are recorded in the local log.
 

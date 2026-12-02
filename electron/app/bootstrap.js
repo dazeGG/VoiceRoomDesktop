@@ -41,6 +41,7 @@ function createAppBootstrap({
   windowLifecycle,
   windowState,
   onMainWindowCreated = () => {},
+  startupTimings,
   mainWindowArguments = [],
   resolveLaunchUrl = () => appUrl,
   devDiagnostics,
@@ -178,6 +179,17 @@ function createAppBootstrap({
         sandbox: true
       }
     });
+    startupTimings?.mark('mainWindowCreatedMs');
+    mainWindow.once('ready-to-show', () => startupTimings?.mark('mainWindowReadyToShowMs'));
+    if (startupTimings) {
+      const contents = mainWindow.webContents;
+      const markAppLoad = () => {
+        if (!isTrustedUrl(contents.getURL())) return;
+        startupTimings.mark('appDidFinishLoadMs');
+        contents.removeListener('did-finish-load', markAppLoad);
+      };
+      contents.on('did-finish-load', markAppLoad);
+    }
     windowState.applyBounds(mainWindow, initialWindowState.bounds);
     // maximize() also shows the window, so a hidden launch defers it until the
     // user opens the window from the tray or the Dock.

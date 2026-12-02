@@ -2,7 +2,7 @@
 
 const { getLocale, t } = require('../localization');
 
-const { BrowserWindow, desktopCapturer } = require('electron');
+const { BrowserWindow, desktopCapturer, webContents } = require('electron');
 const path = require('node:path');
 const { getNativeAudioCapabilities } = require('../native/audio');
 const {
@@ -29,6 +29,7 @@ const pendingDesktopCaptureSources = new Map();
 const desktopCaptureSourceSnapshots = new Map();
 const desktopCapturePickerSessions = new Map();
 const grantedDesktopCaptureByFrame = new Map();
+const chromiumCaptureOwners = new Set();
 // The window whose app alone feeds the stream sound, per page frame. Kept until
 // the next source pick so the page may restart stream audio mid-share.
 const streamAudioWindowByFrame = new Map();
@@ -104,6 +105,21 @@ function setPendingDesktopCaptureSource(frameKey, source, audioOptions = 'loopba
 }
 
 function recordGrantedDesktopCapture(frame, pending) {
+  // Electron reports the grant but has no end event for outgoing Chromium
+  // display streams. Treat the owning document as busy until it goes away or
+  // the call ends (clearChromiumCaptureOwners): the page is a single-page app,
+  // so a full navigation alone would keep it busy for the whole session.
+  const contents = frame ? webContents?.fromFrame?.(frame) : undefined;
+  if (contents && !chromiumCaptureOwners.has(contents)) {
+    chromiumCaptureOwners.add(contents);
+    const clear = () => {
+      chromiumCaptureOwners.delete(contents);
+      for (const event of events) contents.removeListener(event, clear);
+    };
+    const events = ['did-navigate', 'render-process-gone', 'destroyed'];
+    for (const event of events) contents.once(event, clear);
+  }
+
   if (process.platform !== 'win32') return;
   const frameKey = getFrameScopeKey(frame);
   if (!frameKey || !pending?.source) return;
@@ -115,6 +131,18 @@ function recordGrantedDesktopCapture(frame, pending) {
     qualityId: normalizeScreenQualityId(pending.qualityId),
     sourceId: pending.source.id
   });
+}
+
+// Leaving the call ends every share it carried. Listeners left on a cleared
+// webContents only delete from the set and are removed with it.
+function clearChromiumCaptureOwners() {
+  chromiumCaptureOwners.clear();
+}
+
+function isDesktopCaptureBusy() {
+  return chromiumCaptureOwners.size > 0
+    || desktopCapturePickerSessions.size > 0
+    || (latestPendingDesktopCaptureSource?.expiresAt ?? 0) > Date.now();
 }
 
 function takeGrantedDesktopCapture(frame) {
@@ -409,7 +437,9 @@ module.exports = {
   getDesktopCapturePickerSessionForEvent,
   getDesktopCaptureSourceForSelection,
   getDesktopCaptureSources,
+  clearChromiumCaptureOwners,
   getStreamAudioWindow,
+  isDesktopCaptureBusy,
   isNativeOnlyScreenCaptureEligible,
   openDesktopCapturePickerWindow,
   peekPendingDesktopCaptureSource,

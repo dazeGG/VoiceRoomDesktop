@@ -187,6 +187,37 @@ describe('native stream audio helper restarts', { concurrency: false }, () => {
     }
   });
 
+  it('confirms the exact retired helper after exit, even if a successor is active', async () => {
+    const harness = loadAudioHarness();
+    try {
+      const { audio, children } = harness;
+      const sender = new FakeSender();
+      const first = audio.startSafeSystemAudioCapture(sender).sessionId;
+      const cutoff = audio.stopSafeSystemAudioCaptureConfirmed(first);
+      assert.deepEqual(children[0].killSignals, ['SIGTERM']);
+      assert.equal(harness.runTimeouts(2000), 1);
+      assert.deepEqual(children[0].killSignals, ['SIGTERM', 'SIGKILL']);
+      harness.runTimeouts(3500);
+      assert.equal(await cutoff, false);
+
+      const next = audio.startSafeSystemAudioCapture(sender).sessionId;
+      const retry = audio.stopSafeSystemAudioCaptureConfirmed(first);
+      children[0].stdout.emit('data', Buffer.alloc(8));
+      assert.equal(sender.sent.length, 0);
+      children[0].exit(null, 'SIGKILL');
+      assert.equal(await retry, true);
+      assert.equal(await audio.stopSafeSystemAudioCaptureConfirmed(first), true);
+      assert.equal(await audio.stopSafeSystemAudioCaptureConfirmed('999999'), false);
+      assert.deepEqual(children[1].killSignals, []);
+      assert.equal(audio.getNativeAudioState().active, true);
+      const stopNext = audio.stopSafeSystemAudioCaptureConfirmed(next);
+      children[1].exit(0);
+      assert.equal(await stopNext, true);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it('targets one app window only when the shell asks for it', () => {
     const harness = loadAudioHarness();
     try {

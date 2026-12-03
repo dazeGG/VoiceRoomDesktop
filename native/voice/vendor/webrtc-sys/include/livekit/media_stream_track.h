@@ -36,6 +36,8 @@ class MediaStreamTrack {
                    webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track);
 
  public:
+  // Set once on the Windows owner's device track before it leaves its factory.
+  bool voice_owner_microphone = false;
   rust::String kind() const;
   rust::String id() const;
 

@@ -17,6 +17,10 @@
 #pragma once
 
 #include <atomic>
+#if defined(VOICEROOM_RECEIVE_TEST)
+#include <array>
+#include <chrono>
+#endif
 
 #include "api/environment/environment.h"
 #include "api/task_queue/task_queue_base.h"
@@ -30,6 +34,11 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
  public:
   SyntheticAudioDevice(const webrtc::Environment& env);
   ~SyntheticAudioDevice() override;
+#if defined(VOICEROOM_RECEIVE_TEST)
+  void UseTestEchoInput() { test_echo_input_ = true; }
+  void UseTestEchoOutput();
+  void UseTestNoise() { test_noise_ = true; }
+#endif
 
   int32_t ActiveAudioLayer(AudioLayer* audioLayer) const override;
   int32_t RegisterAudioCallback(webrtc::AudioTransport* transport) override;
@@ -123,6 +132,15 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
   webrtc::RepeatingTaskHandle audio_task_;
   webrtc::AudioTransport* audio_transport_;
   const webrtc::Environment& env_;
+#if defined(VOICEROOM_RECEIVE_TEST)
+  static constexpr unsigned kTestRenderBufferFrames = 2;
+  void RenderTestEchoOutput();
+  bool recording_{false}, test_noise_{false}, test_echo_input_{false}, test_echo_output_{false};
+  std::vector<int16_t> test_echo_render_buffer_;
+  std::array<std::chrono::steady_clock::time_point, kTestRenderBufferFrames> test_echo_pulled_at_{};
+  unsigned test_echo_render_count_ = 0;
+  uint32_t noise_state_ = 1;
+#endif
   bool playing_{false};
   bool initialized_{false};
 };

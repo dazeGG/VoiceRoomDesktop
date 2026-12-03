@@ -72,6 +72,7 @@ fn main() {
         "src/media_stream_track.cpp",
         "src/audio_track.cpp",
         "src/receive_gain.cpp",
+        "src/owner_processing.cpp",
         "src/video_track.cpp",
         "src/data_channel.cpp",
         "src/jsep.cpp",
@@ -134,6 +135,22 @@ fn main() {
     for (key, value) in webrtc_sys_build::webrtc_defines() {
         let value = value.as_deref();
         builder.define(key.as_str(), value);
+    }
+
+    if target_os == "windows" {
+        // Use the identical source/model release shipped by the web call engine.
+        let source = Path::new("../../.webrtc/rnnoise-v0.2/source");
+        let mut rnnoise = cc::Build::new();
+        rnnoise.flag("/std:c11").define("_USE_MATH_DEFINES", None).warnings(false)
+            .include(source.join("include")).include(source.join("src")).include("../../windows");
+        for name in ["denoise", "rnn", "pitch", "kiss_fft", "celt_lpc", "nnet",
+            "nnet_default", "parse_lpcnet_weights", "rnnoise_tables", "rnnoise_data"] {
+            let file = source.join("src").join(format!("{name}.c"));
+            println!("cargo:rerun-if-changed={}", file.display());
+            rnnoise.file(file);
+        }
+        rnnoise.compile("voiceroom-rnnoise");
+        builder.include(source.join("include"));
     }
 
     // Link webrtc library

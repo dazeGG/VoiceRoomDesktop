@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,8 +27,10 @@
 #include "api/scoped_refptr.h"
 #include "api/sequence_checker.h"
 #include "livekit/synthetic_audio_device.h"
+#include "livekit/owner_processing.h"
 #include "modules/audio_device/include/audio_device.h"
 #include "modules/audio_device/include/audio_device_defines.h"
+#include "rtc_base/task_utils/repeating_task.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/thread_annotations.h"
 
@@ -145,6 +148,11 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   bool playout_enabled() const;
 
   // Prepare a receive-only endpoint before taking over the audio clock.
+  uint64_t ReceiveOutputPulls(int64_t& last_pull_age_ms) const;
+  const std::shared_ptr<OwnerProcessingSettings> owner_processing =
+      std::make_shared<OwnerProcessingSettings>();
+  bool OwnerInputHealthy() const;
+  bool SetOwnerInput(bool enabled, const std::string& guid);
   bool SwitchReceiveOutput(const std::string& guid);
 
   // ===========================================================================
@@ -283,6 +291,12 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // checker there. Returns true if the ADM is available after the call.
   bool EnsurePlatformAdmCreated() RTC_RUN_ON(worker_thread_);
 
+  void StartOwnerRenderDelaySampling() RTC_RUN_ON(worker_thread_);
+  void StopOwnerRenderDelaySampling() RTC_RUN_ON(worker_thread_);
+#if defined(WEBRTC_WIN)
+  void SampleOwnerRenderDelay() RTC_RUN_ON(worker_thread_);
+#endif
+
   const webrtc::Environment env_;
   webrtc::Thread* const worker_thread_;
 
@@ -297,8 +311,24 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   webrtc::scoped_refptr<webrtc::AudioDeviceModule> platform_adm_
       RTC_GUARDED_BY(worker_thread_);
 
+  // Capture uses the same WebRTC transport as render, with an independent
+  // device lifetime. Output swaps cannot stop or select a microphone.
+  webrtc::scoped_refptr<webrtc::AudioDeviceModule> owner_input_
+      RTC_GUARDED_BY(worker_thread_);
+  class OwnerCaptureTransport;
+  std::unique_ptr<OwnerCaptureTransport> input_transport_ RTC_GUARDED_BY(worker_thread_);
   class ReceiveTransport;
   std::unique_ptr<ReceiveTransport> receive_transport_ RTC_GUARDED_BY(worker_thread_);
+  // The worker is the sole writer. Input reads the timestamp and delay from
+  // the same receipt without querying or retaining the output ADM.
+  std::atomic<uint64_t> owner_render_delay_receipt_{0};
+#if defined(WEBRTC_WIN)
+  webrtc::RepeatingTaskHandle owner_render_delay_task_ RTC_GUARDED_BY(worker_thread_);
+  uint64_t owner_render_first_pull_ RTC_GUARDED_BY(worker_thread_) = 0;
+#if defined(VOICEROOM_RECEIVE_TEST)
+  int owner_render_reported_delay_ms_ RTC_GUARDED_BY(worker_thread_) = -1;
+#endif
+#endif
 
   // Reference count for Platform ADM users (PlatformAudio instances)
   int platform_adm_ref_count_ RTC_GUARDED_BY(worker_thread_) = 0;

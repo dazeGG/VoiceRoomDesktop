@@ -95,6 +95,7 @@ impl From<sys_rp::ffi::RtpEncodingParameters> for RtpEncodingParameters {
             max_bitrate: value.has_max_bitrate_bps.then_some(value.max_bitrate_bps as u64),
             max_framerate: value.has_max_framerate.then_some(value.max_framerate),
             priority: value.network_priority.into(),
+            bitrate_priority: value.bitrate_priority,
             rid: value.rid,
             scale_resolution_down_by: value
                 .has_scale_resolution_down_by
@@ -248,7 +249,7 @@ impl From<RtpEncodingParameters> for sys_rp::ffi::RtpEncodingParameters {
             has_scale_resolution_down_by: value.scale_resolution_down_by.is_some(),
             scale_resolution_down_by: value.scale_resolution_down_by.unwrap_or_default(),
             adaptive_ptime: false,
-            bitrate_priority: sys_rp::DEFAULT_BITRATE_PRIORITY,
+            bitrate_priority: value.bitrate_priority,
             has_min_bitrate_bps: false,
             min_bitrate_bps: 0,
             has_num_temporal_layers: false,

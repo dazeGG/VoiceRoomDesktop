@@ -151,12 +151,47 @@ setTrustedOrigin(TRUSTED_ORIGIN);
 const buildProfile = readBuildProfile(app.getAppPath());
 const enableNativeVoice = process.platform === 'win32' && process.arch === 'x64'
   && process.env.VOICE_ROOM_NATIVE_VOICE !== '0' && TRUSTED_ORIGIN && TRUSTED_ORIGIN !== 'null';
+const enableVoiceOwner = Boolean(enableNativeVoice && process.env.VOICE_ROOM_NATIVE_OWNER_V2 === '1');
+const enablePrivateVoice = Boolean(enableNativeVoice && process.env.VOICE_ROOM_NATIVE_PRIVATE_V1 === '1');
+const privateMedia = enablePrivateVoice && process.env.VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1 === '1' ? (() => {
+  const electron = require('electron');
+  const { createPrivateMediaHost, privateMediaAssetsAvailable } = require('./native/voice-private-media-host');
+  if (!privateMediaAssetsAvailable()) return undefined;
+  const { createPrivateMediaAdmission } = require('./native/voice-private-media-admission');
+  const { getDesktopCaptureSources, openDesktopCapturePickerWindow } = require('./desktop-capture/state');
+  return {
+    admissionFor(sender, binding, seatToken) {
+      return createPrivateMediaAdmission({
+        fetch: sender.session.fetch.bind(sender.session), origin: TRUSTED_ORIGIN, seatToken, binding
+      });
+    },
+    createHost(sender, options) {
+      return createPrivateMediaHost({
+        electron, parent: BrowserWindow.fromWebContents(sender), ...options,
+        async pickDisplay(window, {audio}) {
+          const sources = await getDesktopCaptureSources();
+          if (!sources.length) return undefined;
+          const picked = await openDesktopCapturePickerWindow(window, sources, {streamAudioEnabled: audio});
+          if (picked.cancelled || window.isDestroyed()) return undefined;
+          const video = sources.find(item => item.id === picked.sourceId);
+          if (!video) return undefined;
+          if (audio && picked.streamAudioEnabled && picked.appAudioOnly) return { unsupported: true };
+          return { video, audio: audio && picked.streamAudioEnabled };
+        }
+      });
+    }
+  };
+})() : undefined;
 let voiceSupervisor;
 const nativeVoice = enableNativeVoice ? require('./native/voice-ipc').createNativeVoiceIpc({
   app,
   ipcMain,
+  log,
   isTrustedFrame,
   trustedOrigin: TRUSTED_ORIGIN,
+  enableOwnerV2: enableVoiceOwner,
+  enablePrivateV1: enablePrivateVoice,
+  privateMedia,
   mediaOrigins: !app.isPackaged || buildProfile?.channel === 'dev'
     ? process.env.VOICE_ROOM_NATIVE_VOICE_ORIGINS
     : undefined,
@@ -228,6 +263,7 @@ const windowState = createWindowStateController({
 });
 
 const desktopHotkeys = createDesktopHotkeyController({
+  globalPushToTalk: nativeVoice?.globalPushToTalk,
   globalShortcut,
   isTrustedFrame,
   log,
@@ -451,7 +487,9 @@ const appBootstrap = createAppBootstrap({
   desktopLayoutCss: DESKTOP_LAYOUT_CSS,
   previewEnabled: PICKER_PREVIEW_ENABLED,
   startupTimings,
-  mainWindowArguments: nativeVoice ? [`--voice-room-native-voice-origin=${TRUSTED_ORIGIN}`] : [],
+  mainWindowArguments: nativeVoice ? [`--voice-room-native-voice-origin=${TRUSTED_ORIGIN}`,
+    ...(enableVoiceOwner || enablePrivateVoice ? ['--voice-room-defer-mic-warmup'] : [])] : [],
+  canBrowserCapture: () => nativeVoice?.canBrowserCapture() !== false,
   onMainWindowCreated: (window) => {
     nativeVoice?.attachWindow(window);
     appIcon.attachWindow(window);

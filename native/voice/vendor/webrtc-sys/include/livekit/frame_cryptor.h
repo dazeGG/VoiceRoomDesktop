@@ -30,6 +30,7 @@
 #include "livekit/rtp_sender.h"
 #include "livekit/webrtc.h"
 #include "rtc_base/synchronization/mutex.h"
+#include "rtc_base/zero_memory.h"
 #include "rust/cxx.h"
 
 namespace livekit_ffi {
@@ -39,6 +40,9 @@ struct EncryptedPacket;
 enum class Algorithm : ::std::int32_t;
 class RtcFrameCryptorObserverWrapper;
 class NativeFrameCryptorObserver;
+class PrivateAudioReceiver;
+struct PrivateReceiveState;
+bool private_voice_process();
 class PacketTrailerHandler;
 
 /// Shared secret key for frame encryption.
@@ -89,13 +93,13 @@ class KeyProvider {
                int32_t index,
                rust::Vec<::std::uint8_t> key) const {
     if (index < 0 || index >= key_ring_size_) {
+      webrtc::ExplicitZeroMemory(key.data(), key.size());
       return false;
     }
-    std::vector<uint8_t> key_vec;
-    std::copy(key.begin(), key.end(), std::back_inserter(key_vec));
-    return impl_->SetKey(
-        std::string(participant_id.data(), participant_id.size()), index,
-        key_vec);
+    std::vector<uint8_t> material(key.begin(), key.end());
+    webrtc::ExplicitZeroMemory(key.data(), key.size());
+    return impl_->SetKey(std::string(participant_id.data(), participant_id.size()),
+                         index, std::move(material));
   }
 
   rust::Vec<::std::uint8_t> ratchet_key(const ::rust::String participant_id,
@@ -132,9 +136,17 @@ class KeyProvider {
 
   void set_sif_trailer(rust::Vec<::std::uint8_t> trailer) const {
     std::vector<uint8_t> trailer_vec;
-    std::copy(trailer.begin(), trailer.end(), std::back_inserter(trailer_vec));
+    if (!private_voice_process()) {
+      trailer_vec.assign(trailer.begin(), trailer.end());
+    }
     impl_->SetSifTrailer(trailer_vec);
   }
+
+#if defined(VOICEROOM_RECEIVE_TEST)
+  bool test_sif_disabled() const {
+    return impl_->options().uncrypted_magic_bytes.empty();
+  }
+#endif
 
   int32_t key_ring_size() const { return key_ring_size_; }
 
@@ -165,6 +177,7 @@ class FrameCryptor {
 
   /// Get the enabled state for the sender or receiver.
   bool enabled() const;
+  bool configure_private_receiver(int32_t slot, uint64_t generation) const;
 
   /// Set the key index for the sender or receiver.
   /// If the key index is not set, the key index will be set to 0.
@@ -192,6 +205,7 @@ class FrameCryptor {
   webrtc::scoped_refptr<webrtc::KeyProvider> key_provider_;
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender_;
   webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver_;
+  webrtc::scoped_refptr<PrivateAudioReceiver> private_receiver_;
   mutable webrtc::scoped_refptr<NativeFrameCryptorObserver> observer_;
   mutable webrtc::scoped_refptr<webrtc::FrameTransformerInterface>
       chained_transformer_;
@@ -201,7 +215,7 @@ class NativeFrameCryptorObserver
     : public webrtc::FrameCryptorTransformerObserver {
  public:
   NativeFrameCryptorObserver(rust::Box<RtcFrameCryptorObserverWrapper> observer,
-                             const FrameCryptor* fc);
+                             std::weak_ptr<PrivateReceiveState> receive_state);
   ~NativeFrameCryptorObserver();
 
   void OnFrameCryptionStateChanged(const std::string participant_id,
@@ -209,7 +223,7 @@ class NativeFrameCryptorObserver
 
  private:
   rust::Box<RtcFrameCryptorObserverWrapper> observer_;
-  const FrameCryptor* fc_;
+  std::weak_ptr<PrivateReceiveState> receive_state_;
 };
 
 class DataPacketCryptor {

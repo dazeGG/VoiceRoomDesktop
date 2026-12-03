@@ -112,12 +112,32 @@ closes platform playout and the SDK's synthetic playout keeps receiving.
 The helper qualifies a replacement endpoint while the current output
 continues rendering. It retries a still-listed failed selection at most
 every five seconds while a fallback is healthy. If no usable route remains,
-it reports `effectiveOutputDevice: null` and uses synthetic playout for up
-to 30 seconds from the first observed loss. The `muted` field continues to
-reflect the requested deafen state. An endpoint that returns during this
-window is restored automatically, including while deafened. After 30
-continuous seconds without a usable route, the helper emits the terminal
-`output-not-rendering` fault.
+it reports `effectiveOutputDevice: null` and uses synthetic playout.
+After 30 continuous seconds without a usable route while unmuted, the
+helper emits the terminal `output-not-rendering` fault. Deafen clears this
+timer. Re-enabling playback while all outputs are missing starts a fresh
+30-second window. An endpoint that returns is restored automatically,
+including while deafened. The `muted` field reflects the requested deafen state.
+
+When an unmuted renderer using IPC 1.2 observes a missing effective output
+for one continuous second, it requests browser voice restoration. Device
+recovery before the deadline cancels this timer. During active native
+playback the helper also monitors completed pulls on the current render
+transport. A two-second gap since the last completed callback while a subscribed
+track should render produces `output-not-rendering`. Reopening an endpoint
+resets its pull counter while retaining the deadline until a replacement
+actually completes a pull. Deafen suspends this check.
+
+The optional preload method `stopWithReason({callId, reason})` attaches a
+public fallback label to a regular stop. Older shells accept `stop({callId})`.
+The main process logs one summary when it retires the session, including
+the transport state, requested output category (default/explicit), effective
+output state, last reported mute and render-session count, and the ages
+of the last stats sample, observed RTP packet increase and media progress. New helpers include the
+output generation, completed pulls and age of the last completed device
+callback. The callback uses a monotonic clock and belongs only to its
+installed render transport. A null
+age means no such observation. The record omits call and device IDs.
 
 | Event | Payload |
 | --- | --- |
@@ -126,6 +146,11 @@ continuous seconds without a usable route, the helper emits the terminal
 | `device` | `{outputDevice,effectiveOutputDevice,defaultOutputDevice,fallback,muted,captureEnabled,captureInitialized,outputs:[{id,name,isDefault}]}` |
 | `stats` | Inbound audio jitter-buffer delay (seconds), emitted count, concealed and silent-concealed samples, concealment events, total received samples, packets lost, selected ICE RTT (seconds), and active capture/render process sessions |
 | `fault` | `{code}`, followed by exit |
+
+The helper performs endpoint enumeration, session counts and ADM operations
+on a single device worker. A stalled driver has a 1.2-second deadline.
+A valid heartbeat is answered while that worker is busy. A missed device
+deadline emits `device-probe-timeout` and terminates the helper process.
 
 Stats are sampled at one-second intervals while joined. Counters accumulate
 across inbound microphone streams for the helper session, including across
@@ -189,6 +214,261 @@ LiveKit server. Build it with
 set `VR_VOICE_TEST_LIVEKIT` to the LiveKit v1.13.11 Windows server executable
 and run `node --test test/native-voice-receive.test.js`. This feature is
 excluded from packaged builds. It supplies virtual endpoint snapshots and
-captures mixer diagnostics to verify source admission, gain, route failures,
-deafen recovery, the expiry fault and graceful shutdown without requiring
-physical audio devices.
+captures mixer diagnostics to verify source admission, gain, a driver timeout with a responsive heartbeat, stalled render
+callbacks on a listed endpoint, recovery after deafen, missing-output expiry,
+remote mute/Opus DTX, 1/5/24 remote microphones and graceful shutdown without requiring physical audio devices.
+
+For an isolated hardware run, set `VR_VOICE_TEST_WASAPI_OUTPUT` to an active
+non-default WASAPI render endpoint reserved for the test. The additional
+subtest admits only this endpoint to the helper's catalog, plays a generated
+tone, withdraws the endpoint, then restores it. A separate observer measures
+the helper's Windows audio session peak before, during and after interruption.
+The OS endpoint remains enabled throughout. The test only reads the audio
+meter and does not record samples. A physical USB disconnect or a driver
+reset is a separate hardware qualification scenario.
+
+The DTX fixture includes its synthetic microphone in the initial room join.
+It checks the sender's negotiated Opus `usedtx=1` parameter, outbound packet
+counts and the matching inbound reduction during generated silence. Check the
+negotiated codec parameters after requesting DTX through the pinned SDK.
+
+To measure the complete software fallback, set `VR_VOICE_TEST_WEB` to the
+sibling VoiceRoom checkout with web dependencies installed, keep the same
+Rust fixture and pinned SFU, and run
+`node --test test/native-voice-browser-receive.test.js`. It runs the call
+service in Chromium, drives the shell IPC handlers and a real voice helper,
+then withdraws its only virtual endpoint. It measures from the renderer's
+first missing-output event to the first nonzero PCM captured from the active
+Chromium playback element. Browser audio stays muted at the OS output.
+
+## Regular V2 owner video transport
+
+The Electron main process can send one video operation at a time to an admitted
+`--owner-v2` helper. The application uses Chromium's publishers for the
+current camera and screen profiles. Both profiles select simulcast.
+H.264 and VP9 configurations can also require a VP8 backup encoder. The
+verified passthrough route carries a single VP8 stream. The regular mixed
+owner uses the separate browser playout interface below for audible browser media.
+
+| Command | Main-process request | Helper reply |
+| --- | --- | --- |
+| `owner-video-add` | `source` (`camera` or `screen`), `codec` (`vp8`), `width`, `height`, `maxBitrate`, `maxFramerate` | Published `sid` |
+| `owner-video-frame` | `sid`, `sequence`, `timestampUs`, `width`, `height`, `keyframe`, `bytes` | `accepted`, `requestKeyframe`, nullable `targetBitrate` in bits/s |
+| `owner-video-remove` | Published `sid` | Empty object |
+
+The SFU must explicitly grant the source to this specific participant.
+The helper checks its current permission on add and on each frame. Admission
+currently grants microphone only. Enabling a renderer path requires a matching
+application media grant and a source-scoped SFU permission update for the same
+owner generation. The private-call and receive-only helper modes reject video.
+
+A frame uses the ordinary length-prefixed JSON control envelope, with
+`byteLength` in the metadata followed immediately by that many raw bytes on
+the inherited stdin pipe. The compressed access unit is limited to 1 MiB.
+The sender increments `sequence` for every encoded output, including dropped
+frames, and supplies increasing microsecond timestamps. After a gap or a resize
+a decodable keyframe starts the new chain. Frame dimensions fit within the
+published dimensions. The encoder should honor keyframe feedback and bitrate
+targets up to the application's selected ceiling. Negotiation runs outside
+the microphone command loop. When media is in flight an unacknowledged mute
+requests process termination after 200 ms.
+
+`test/native-voice-mixed-video.test.js` exercises the production supervisor and
+helper against the pinned loopback SFU. Supply `VR_VOICE_TEST_WEB`,
+`VR_VOICE_TEST_LIVEKIT` and `VR_VOICE_TEST_OWNER_HELPER` (a `receive-test`
+build). The test uses a virtual audio input and canvas-generated video. SFU
+administration in this fixture simulates an independent grant for each source.
+
+### Browser companion compatibility decision
+
+The approved Stage 4 amendment keeps the existing Chromium video publishers
+and adds a regular native microphone and a single native playout endpoint.
+The following observations describe the pre-amendment client versions and
+explain the interoperability gate for older clients.
+
+- **Earlier web receiver.** The initial V2 roster mapped one SFU identity to each
+  application peer. With an active native owner, a receiver probe supplied
+  camera publications from a second reserved identity and from the original
+  browser identity. Neither produced a camera subscription. The mapping also
+  rejected two valid owner identities for the same peer. See
+  [media-owners.ts](../../VoiceRoom/packages/call/src/engine/core/media-owners.ts)
+  and [remote-participants.ts](../../VoiceRoom/packages/call/src/engine/services/livekit/remote-participants.ts).
+  The earlier web implementation at commit `14deecf7` discards SFU-only
+  identities before roster synchronization as well.
+- **Mobile receiver.** A probe against the production controller and driver at
+  mobile commit `2b5f742` supplied two remote SDK participants for one person.
+  The resulting snapshot had two entries. Speaking and microphone state
+  belonged to one entry and the camera render ID to the other. The probe used
+  the existing mocked SDK and native boundaries. It did not qualify an
+  installed mobile release. Mobile room join omits the V2 capability, which
+  selects the existing legacy handoff. See
+  [call-driver.ts](../../VoiceRoomMobile/src/voice/call-driver.ts),
+  [call-controller.ts](../../VoiceRoomMobile/src/voice/call-controller.ts)
+  and [voice-join.ts](../../VoiceRoom/apps/api/src/realtime/voice-join.ts).
+- **Source grants.** The existing receive companion is hidden and has
+  `canPublish: false`. Activation of the generation-bound native owner verifies
+  that its only publishable source is microphone. The application's
+  `room.media.grant` conveys budget approval for camera or screen. It does
+  not issue a browser companion credential with those sources. The local SFU
+  fixture explicitly added and revoked individual sources to test the transport.
+  See [credential issuance](../../VoiceRoom/apps/api/src/domains/admission/livekit-credential-provider.ts)
+  and [owner activation](../../VoiceRoom/apps/api/src/domains/admission/native-voice.service.ts).
+- **Original echo reference.** Native capture and native playout use the helper's
+  WebRTC audio transport. Independently audible browser playback and cues bypass that render
+  callback. Windows safe-system capture excludes the application's process
+  tree for sharing. That stream omits the very browser sounds that would be
+  needed as an echo reference. The synthetic tone and decoded pixel checks
+  establish concurrent transmission only. See [ADM transport](../native/voice/vendor/webrtc-sys/src/adm_proxy.cpp)
+  and [process loopback selection](../native/audio/windows/SafeSystemAudioCapture.cpp).
+- **Canonical passthrough.** The pinned passthrough encoder reports
+  `supports_simulcast = false`. Camera and screen both request simulcast,
+  even when VP8 is the selected primary codec. The H.264 and VP9 selections
+  also request a VP8 backup. The internal single-stream fixture cannot
+  represent those production tracks. See [passthrough encoder](../native/voice/vendor/webrtc-sys/src/passthrough_video_encoder.cpp),
+  [camera publication](../../VoiceRoom/packages/call/src/engine/services/livekit/local-publications.ts)
+  and [screen publication](../../VoiceRoom/packages/call/src/engine/media/profiles.ts).
+
+Mixed-mode admission requires authenticated source-specific mappings and
+grants, compatible receivers, and the qualified regular-owner playout route.
+Unsupported configurations retain whole-call Chromium handoff.
+
+### Regular owner browser playout
+
+The trusted primary frame calls `pushOwnerPlayout({callId, leaseId, generation,
+sequence, pcm})` when `ownerAudio.browserPlayoutVersion === 1`. Its helper must
+also report `browserPlayoutVersion: 1` in the regular V2 hello. Receive-only
+and private helpers have no such command. The wire message `owner-playout`
+has a JSON payload containing only `sequence` and exactly 3840 following bytes
+of interleaved little-endian 48 kHz stereo signed PCM (20 ms). Sequences
+start at one and increase by one. The worklet probes with silence before
+switching the room limiter from the browser destination to the native route.
+It sends up to four packets concurrently and periodic silence during idle periods.
+
+The helper feeds the post-volume, post-limiter browser samples into the same
+WebRTC mixer that pulls subscribed remote microphone audio. The selected ADM
+requests one mix for both speaker playout and the software AEC reverse stream.
+The browser worklet's own hardware output is silent. The helper's ring holds
+at most 100 ms, discards stale samples after 120 ms, and flushes on deafen or
+requested device change. An unmuted route must show a completed pull from
+the selected endpoint. A lost reference or stalled render triggers the owner
+fault path. Browser restoration follows native capture cutoff.
+
+On Windows, the split owner microphone reports the input device delay. The
+WebRTC worker samples the selected output ADM's WASAPI render delay every
+20 ms while owner capture and hardware playout are active. Capture reads a
+single atomic receipt and adds fresh render delay before forwarding to APM,
+capped at 500 ms. A stopped output or committed endpoint change clears the
+receipt. A replacement must pull real audio before its delay is accepted.
+Receipts older than 100 ms contribute zero.
+
+The pinned `split owner capture receives only the current render device delay`
+test runs the real helper and capture callback on virtual endpoints. It
+expects 20 ms at the buffered output, zero after switching to the unbuffered
+output, and 20 ms after restoring the buffered output. This verifies delay
+propagation across device changes. Echo attenuation is evaluated separately.
+
+`test/native-voice-owner-capture.test.js` contains the real SFU observer
+regression. It runs Chromium, the production call bus/worklet and a
+`receive-test` helper with virtual speaker and microphone. The virtual
+microphone receives independent near-end audio plus a delayed replica of
+the speaker's actual samples, including remote microphone, remote screen
+audio and a locally generated room cue. Repeated trials fell below the
+6 dB threshold for at least one source even with uninterrupted virtual
+playout. The ordinary mixed path remains experimental. See the
+[paired measurements and echo diagnostics](native-voice-performance.md).
+
+### Private mixed playout
+
+The private helper advertises `privatePlayoutVersion: 1` in its private
+hello and its inert capability probe. The shell reports
+`privateMediaVersion: 2` when the supporting helper and packaged view are
+available. Earlier private-capable helpers retain voice-only mode.
+Only the authenticated, isolated packaged media view can send the
+fixed PCM blocks for `private-playout`. Its callback belongs to one active
+private call generation and one hosted media operation. The helper also
+requires the active encrypted agreement and starts the stream with a silent
+probe on the qualified output. The same 20 ms samples, four-packet window,
+sequence checks and native ring limits apply. The private command is distinct
+from the regular owner command and its bytes are cleared when no longer
+needed. `private-playout-stop` clears the native ring and resets the stream
+before a replacement view can open.
+
+The portal may send a fixed call cue identifier and the notification volume.
+The packaged graph renders the cue alongside decrypted remote screen audio
+and sends their limited mix to the helper. Native master gain and deafen
+apply on the same endpoint used by encrypted peer microphones. The protected
+view supplies the samples, and the portal receives no decoded media or keys.
+Outgoing system-audio capture continues to require the protected display
+picker's separate audio consent and app-tree exclusion.
+
+Browser fallback waits for both the native helper and packaged view cutoff.
+Private mixed media remains controlled by its existing opt-in.
+
+The Windows archive includes the private media page, its sandboxed preload, the
+LiveKit JS 2.25.0 client, E2EE worker and license, and generated call profiles
+and playout worklet. These assets load from the installed application.
+The interop job compares them to the matching web SDK and call engine with
+`node scripts/stage-private-media-sdk.js --check` and
+`node scripts/stage-private-media-profiles.js --check`.
+`scripts/verify-native-voice-package.js` verifies the archive contents, the
+unpacked production helper and its licenses, then starts and stops all three
+helper modes. The encrypted camera fixture accepts an absolute
+`VR_PRIVATE_TEST_ASAR` to exercise the sandboxed media window from that archive.
+
+The encrypted receiver fixture in `test/native-voice-private.test.js`
+measures native peer and injected browser PCM echo at the authenticated
+Chromium peer. Run the test named `private helper and browser derive` with
+the pinned SFU, sibling web workspace and a `receive-test` helper. Set
+`VR_PRIVATE_TEST_PLAYOUT_AEC_REPORT` to a temporary file. The first run uses
+`VR_PRIVATE_TEST_PLAYOUT_AEC=bypass` and `VR_VOICE_TEST_AEC_DISABLED=1`.
+The second uses `VR_PRIVATE_TEST_PLAYOUT_AEC=enabled` and clears
+`VR_VOICE_TEST_AEC_DISABLED`. Both runs use the same DSP mode and stimulus.
+The virtual microphone receives independent near-end audio and a nominal
+50 ms delayed copy of the actual selected output. The fixture checks the
+private PCM attenuation against the paired bypass measurement.
+
+### Windows process-tree exclusion qualification
+
+Use the opt-in two-tone fixture on a dedicated, audio-isolated Windows x64
+host with an explicitly assigned render endpoint. The fixture refuses to
+start without both the host name and the full Windows endpoint ID. That ID
+controls where the synthetic tones render. Process loopback itself spans
+output endpoints, so assigning one device on a shared workstation does not
+isolate capture. The Windows application loopback sample documents this
+scope and requires build 20348 or later.
+[Microsoft application loopback sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
+
+From the Desktop root in an x64 Visual Studio Developer PowerShell, build or
+select the Windows release `SafeSystemAudioCapture.exe`. Build the separate
+test-only renderer into a scratch directory. Substitute the host's actual
+endpoint ID and the absolute path to the release helper.
+
+```powershell
+node scripts/build-native-audio.js --win
+$toneDir = Join-Path $env:TEMP 'vr-safe-system-qualification'
+New-Item -ItemType Directory -Force -Path $toneDir | Out-Null
+cl.exe /nologo /EHsc /std:c++17 /O2 "/Fo$toneDir\safe-system-tone.obj" "/Fe$toneDir\safe-system-tone.exe" test\fixtures\windows-safe-system-tone.cpp ole32.lib uuid.lib mmdevapi.lib
+$env:VR_SAFE_AUDIO_TWO_TONE = '1'
+$env:VR_SAFE_AUDIO_ISOLATED_HOST = [System.Net.Dns]::GetHostName()
+$env:VR_SAFE_AUDIO_ENDPOINT_ID = '{0.0.0.00000000}.{replace-with-the-assigned-endpoint-guid}'
+$env:VR_SAFE_AUDIO_CAPTURE_EXE = (Resolve-Path native\bin\windows\SafeSystemAudioCapture.exe).Path
+$env:VR_SAFE_AUDIO_TONE_EXE = Join-Path $toneDir 'safe-system-tone.exe'
+node test/fixtures/windows-safe-system-audio.cjs
+```
+
+The 500 Hz application renderer is a child of the excluded root. The
+1,300 Hz external renderer is launched by the coordinator as that root's
+sibling. Each renderer checks its parent against the Windows process table,
+and the coordinator checks the returned IDs. Two simultaneous include-tree
+captures independently verify that both stimuli actually render. The
+third capture uses the production `--target-pid` exclusion against that
+root. The external median amplitude must reach 0.02 and at least 35% of its
+include-tree median. The maximum measured application tone must stay at
+or below 3% of its include-tree median.
+
+The fixture keeps only paired frequency measurements, reports the helper
+SHA-256 and attenuation, and stops its own processes. The renderer watches
+its parent's exit and has an independent 18-second lifetime limit. Raw PCM
+is never written or printed. Run the synthetic controls without device
+access with `node --test test/windows-safe-system-audio.test.js`. Those
+controls do not qualify Windows capture on the selected device.

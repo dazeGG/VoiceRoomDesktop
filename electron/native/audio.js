@@ -10,6 +10,7 @@ const { createRestartPolicy } = require('../policies/native-capture-restart');
 const EMPTY_AUDIO_BUFFER = Buffer.alloc(0);
 let activeSession = null;
 let nextSessionId = 1;
+const liveHelpers = new Map();
 // Last outcome, kept after the session ends for diagnostics.
 let lastSessionSummary = null;
 
@@ -157,6 +158,11 @@ function spawnHelper(session) {
     windowsHide: true
   });
   session.child = child;
+  liveHelpers.set(session.id, child);
+  const forget = () => {
+    if (liveHelpers.get(session.id) === child) liveHelpers.delete(session.id);
+  };
+  child.once('close', forget);
   session.leftover = EMPTY_AUDIO_BUFFER;
   const current = () => activeSession === session && session.child === child && !session.stopped;
 
@@ -216,6 +222,7 @@ function spawnHelper(session) {
   });
 
   child.on('exit', (code, signal) => {
+    forget();
     if (session.child !== child) return;
     session.lastExit = { code, signal };
     const delay = current() ? session.restartPolicy.nextRestartDelay(code) : null;
@@ -301,14 +308,41 @@ function stopSafeSystemAudioCapture(sessionId = '') {
     session.sender.removeListener('destroyed', session.senderDestroyedListener);
   }
   const child = session.child;
-  if (child && child.exitCode === null && !child.killed) {
-    child.kill('SIGTERM');
+  if (child && liveHelpers.get(session.id) === child) {
+    signalHelper(child, 'SIGTERM');
     const forceKillTimer = setTimeout(() => {
-      if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
+      if (liveHelpers.get(session.id) === child) signalHelper(child, 'SIGKILL');
     }, 2000);
     forceKillTimer.unref?.();
   }
   return true;
+}
+
+function signalHelper(child, signal) {
+  try { child.kill(signal); }
+  catch (error) { log.warn('Native audio helper shutdown failed:', error.message); }
+}
+
+// Private media hands capture to its successor only after this exact helper exits.
+// The ordinary stop method retains its synchronous "stop requested" result.
+async function stopSafeSystemAudioCaptureConfirmed(sessionId) {
+  if (typeof sessionId !== 'string' || !/^[1-9]\d*$/.test(sessionId) || Number(sessionId) >= nextSessionId) return false;
+  const requested = stopSafeSystemAudioCapture(sessionId);
+  const child = liveHelpers.get(sessionId);
+  if (!child) return true;
+  return new Promise(resolve => {
+    const exited = () => finish(true);
+    const timer = setTimeout(() => finish(false), 3500);
+    function finish(confirmed) {
+      child.off('exit', exited);
+      child.off('close', exited);
+      clearTimeout(timer);
+      resolve(confirmed);
+    }
+    child.once('exit', exited);
+    child.once('close', exited);
+    if (!requested) signalHelper(child, 'SIGKILL');
+  });
 }
 
 function getNativeAudioState() {
@@ -330,5 +364,6 @@ module.exports = {
   getSafeSystemAudioHelperArgs,
   hasNativeSafeLoopbackAudio,
   startSafeSystemAudioCapture,
-  stopSafeSystemAudioCapture
+  stopSafeSystemAudioCapture,
+  stopSafeSystemAudioCaptureConfirmed
 };

@@ -134,6 +134,7 @@ pub struct RtpEncodingParameters {
     pub max_bitrate: Option<u64>,
     pub max_framerate: Option<f64>,
     pub priority: Priority,
+    pub bitrate_priority: f64,
     pub rid: String,
     pub scale_resolution_down_by: Option<f64>,
     /// RTP scalability mode (e.g. "L3T3_KEY"). Required to enable true
@@ -171,6 +172,7 @@ impl Default for RtpEncodingParameters {
             max_bitrate: None,
             max_framerate: None,
             priority: Priority::Low,
+            bitrate_priority: 1.0,
             rid: String::default(),
             scale_resolution_down_by: None,
             scalability_mode: None,

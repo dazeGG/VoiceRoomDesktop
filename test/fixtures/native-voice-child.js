@@ -3,7 +3,10 @@
 const assert = require('node:assert/strict');
 const { createDecoder, encode, VERSION } = require('../../electron/native/voice-frames');
 
-const [epoch, , mode] = process.argv.slice(2);
+const [epoch, , processMode, fixtureMode] = process.argv.slice(2);
+const ownerV2 = processMode === '--owner-v2';
+const privateV1 = processMode === '--private-v1';
+const mode = ownerV2 || privateV1 ? fixtureMode : processMode;
 const device = {
   outputDevice: null,
   effectiveOutputDevice: 'test-output',
@@ -16,18 +19,23 @@ const device = {
 };
 let trackCount = 0;
 let joined = false;
+let sequence = 0;
+let generation;
+const ownerMedia = () => ({ generation, sequence: ++sequence, peers: [], localSpeaking: device.captureEnabled, localLevel: device.captureEnabled ? 0.5 : 0 });
 const send = (kind, payload, id = 0) => {
   process.stdout.write(encode({ v: VERSION, epoch, kind, id, payload }));
 };
 
 send('hello', {
   helperVersion: '0.1.0',
-  capabilities: { receive: true, capture: false, publish: false, outputSelection: true }
+  capabilities: { receive: true, capture: ownerV2 || privateV1, publish: ownerV2 || privateV1, outputSelection: true,
+    ...(ownerV2 && { ownerVersion: 2 }), ...(ownerV2 && ['playout', 'blocked-video'].includes(mode) && { browserPlayoutVersion: 1 }),
+    ...(privateV1 && { privateVersion: 1, ...(mode === 'private-media' && { privatePlayoutVersion: 1 }) }) }
 });
 send('ready', { captureInitialized: false });
 if (mode === 'stalled') setInterval(() => {}, 1000);
 
-process.stdin.on('data', createDecoder(({ id, kind, payload }) => {
+const onFrame = ({ id, kind, payload }) => {
   const reply = (data) => send('response', { command: kind, data }, id);
   const publishState = () => {
     send('device', device);
@@ -41,10 +49,64 @@ process.stdin.on('data', createDecoder(({ id, kind, payload }) => {
       packetsLost: -1,
       rtt: null,
       captureSessions: 0,
-      renderSessions: device.muted ? 0 : 1
+      renderSessions: device.muted ? 0 : 1,
+      ...(mode === 'render-health' && {
+        renderGeneration: 2, renderPulls: 17, lastRenderPullAgeMs: 180, packetsReceived: 90
+      })
     });
   };
   switch (kind) {
+    case 'private-join':
+      assert.equal(privateV1, true);
+      generation = payload.generation;
+      joined = true;
+      reply({ identity: payload.localPeer, room: payload.room, captureInitialized: false });
+      if (mode === 'blocked-private') {
+        process.stdin.pause();
+        setInterval(() => {}, 1000);
+      }
+      break;
+    case 'owner-join':
+      assert.equal(ownerV2, true);
+      generation = payload.generation;
+      joined = true;
+      reply({ identity: payload.identity, room: payload.room, captureInitialized: false });
+      send('owner-media', ownerMedia());
+      if (mode === 'blocked-video') {
+        process.stdin.pause();
+        setInterval(() => {}, 1000);
+      }
+      break;
+    case 'owner-arm':
+      reply({ armed: true });
+      break;
+    case 'owner-mic':
+      if (!payload.enabled && mode === 'refused-ptt-cutoff') {
+        reply({ enabled: true });
+        break;
+      }
+      device.captureEnabled = payload.enabled;
+      device.captureInitialized = payload.enabled;
+      if (payload.enabled && mode === 'delayed-ptt-enable') {
+        setTimeout(() => reply({ enabled: true }), 150);
+      } else {
+        reply({ enabled: payload.enabled });
+      }
+      if (payload.enabled && mode === 'blocked-ptt-cutoff') {
+        process.stdin.pause();
+        setInterval(() => {}, 1000);
+      }
+      if (payload.enabled && mode === 'lost-input') setTimeout(() => send('fault', { code: 'input-unavailable' }), 20);
+      break;
+    case 'list-inputs':
+      reply({ inputs: [{ id: 'mic', name: 'Mic', isDefault: true }] });
+      break;
+    case 'owner-processing':
+      reply({ applied: true });
+      break;
+    case 'owner-snapshot':
+      reply(ownerMedia());
+      break;
     case 'list-outputs':
       reply({ outputs: device.outputs });
       break;
@@ -63,7 +125,7 @@ process.stdin.on('data', createDecoder(({ id, kind, payload }) => {
       device.outputDevice = payload.outputDevice ?? null;
       trackCount = payload.tracks?.length ?? 0;
       reply(device);
-      if (['bridge', 'hung-control', 'failed-unmute', 'lost-playout'].includes(mode)) {
+      if (['bridge', 'render-health', 'hung-control', 'failed-unmute', 'lost-playout'].includes(mode)) {
         send('transport', { state: 'connected' });
         send('media-ready', { captureInitialized: false });
         publishState();
@@ -128,4 +190,30 @@ process.stdin.on('data', createDecoder(({ id, kind, payload }) => {
     default:
       reply({});
   }
-}));
+};
+
+if (mode === 'playout') {
+  let pending = Buffer.alloc(0);
+  let playoutSequence = 0;
+  process.stdin.on('data', chunk => {
+    pending = Buffer.concat([pending, chunk]);
+    while (pending.length >= 4) {
+      const end = 4 + pending.readUInt32LE();
+      if (pending.length < end) return;
+      const frame = JSON.parse(pending.subarray(4, end));
+      const isPlayout = frame.kind === 'owner-playout';
+      const size = end + (isPlayout ? 3840 : 0);
+      if (pending.length < size) return;
+      if (isPlayout) {
+        assert.ok(ownerV2 && joined);
+        assert.deepEqual(frame.payload, { sequence: ++playoutSequence });
+        assert.equal(pending.readInt16LE(end), -12345);
+        assert.equal(pending.readInt16LE(size - 2), 12345);
+      }
+      pending = pending.subarray(size);
+      onFrame(frame);
+    }
+  });
+} else {
+  process.stdin.on('data', createDecoder(onFrame));
+}

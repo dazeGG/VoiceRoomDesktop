@@ -1,0 +1,368 @@
+use crate::{device_worker::DeviceWorker, media_snapshot::OwnerMedia, Reply};
+use livekit::{
+    options::{AudioEncoding, TrackPublishOptions},
+    prelude::*,
+    rtc_engine::lk_runtime::LkRuntime,
+    webrtc::{
+        audio_source::RtcAudioSource, peer_connection_factory::native::PeerConnectionFactoryExt,
+    },
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MicIntent {
+    pub enabled: bool,
+    input_device: Option<String>,
+}
+
+extern "C" {
+    fn voice_enable_owner_processing();
+}
+
+// Called before constructing a factory in the explicitly selected owner process.
+pub fn enable_processing() {
+    unsafe { voice_enable_owner_processing() }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Processing {
+    #[serde(default)]
+    noise_mode: NoiseMode,
+    gain: f32,
+    gate_threshold: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum NoiseMode {
+    #[default]
+    Browser = 0,
+    Off = 1,
+    Rnnoise = 2,
+}
+
+impl Owner {
+    pub fn configure(&mut self, settings: Processing) -> Reply {
+        if !(0.0..=2.0).contains(&settings.gain) || !(0.0..=1.0).contains(&settings.gate_threshold)
+        {
+            return Err("bad-payload");
+        }
+        if self.track.is_some() && self.noise_mode != settings.noise_mode {
+            return Err("processing-requires-rejoin");
+        }
+        self.noise_mode = settings.noise_mode;
+        LkRuntime::instance().pc_factory().set_owner_processing(
+            settings.gain,
+            settings.gate_threshold,
+            settings.noise_mode as i32,
+        );
+        Ok(json!({ "applied": true }))
+    }
+}
+
+pub struct Owner {
+    identity: String,
+    room: String,
+    noise_mode: NoiseMode,
+    pub media: OwnerMedia,
+    track: Option<LocalAudioTrack>,
+    // Outer None means physically closed; inner None selects communications default.
+    active_input: Option<Option<String>>,
+    effective_input: Option<String>,
+}
+
+fn compact_hex(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn peer_id(value: &str) -> bool {
+    (8..=80).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+pub fn input_healthy() -> bool {
+    LkRuntime::instance().pc_factory().owner_input_healthy()
+}
+
+impl Owner {
+    pub fn capturing(&self) -> bool {
+        self.active_input.is_some()
+    }
+
+    pub fn snapshot(&mut self, room: &Room) -> Reply {
+        self.media.capture(room, self.capturing())
+    }
+
+    fn mic_permitted(room: &Room) -> bool {
+        room.local_participant().permission().is_some_and(|p| {
+            p.can_publish
+                && (p.can_publish_sources.is_empty()
+                    || p.can_publish_sources()
+                        .any(|source| TrackSource::from(source) == TrackSource::Microphone))
+        })
+    }
+
+    pub fn from_join(payload: &mut Value) -> Result<Self, &'static str> {
+        let fields = payload.as_object_mut().ok_or("bad-payload")?;
+        let mut take = |key| {
+            fields
+                .remove(key)
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .ok_or("bad-payload")
+        };
+        let identity = take("identity")?;
+        let generation = take("generation")?;
+        let room = take("room")?;
+        if !identity
+            .split_once("#owner.")
+            .is_some_and(|(peer, lease)| peer_id(peer) && compact_hex(lease))
+            || !compact_hex(&generation)
+            || room.is_empty()
+            || room.len() > 256
+        {
+            return Err("bad-payload");
+        }
+        Ok(Self::new(identity, generation, room))
+    }
+
+    pub(crate) fn new(identity: String, generation: String, room: String) -> Self {
+        Self {
+            identity,
+            room,
+            noise_mode: NoiseMode::Browser,
+            media: OwnerMedia::new(generation),
+            track: None,
+            active_input: None,
+            effective_input: None,
+        }
+    }
+
+    pub fn receipt(&self) -> Value {
+        json!({ "identity": self.identity, "room": self.room, "captureInitialized": false })
+    }
+
+    pub fn readonly_bootstrap(room: &Room) -> bool {
+        room.local_participant().permission().is_some_and(|p| {
+            p.can_subscribe
+                && !p.can_publish
+                && !p.can_publish_data
+                && p.can_publish_sources.is_empty()
+        })
+    }
+
+    pub fn matches(&self, joined: &Room) -> bool {
+        joined.local_participant().identity().as_str() == self.identity
+            && joined.name() == self.room
+    }
+
+    pub async fn arm(&mut self, room: &Room) -> Reply {
+        if room.connection_state() != ConnectionState::Connected {
+            return Err("transport-unavailable");
+        }
+        if self.track.is_none() {
+            // HTTP activation can arrive just before the RTC permission event.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !Self::mic_permitted(room) {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .map_err(|_| "publish-failed")?;
+            // The input ADM stays closed while the SFU authorizes this publication.
+            let track = LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Device);
+            track.mute();
+            let options = TrackPublishOptions {
+                source: TrackSource::Microphone,
+                audio_encoding: Some(AudioEncoding {
+                    max_bitrate: 64_000,
+                }),
+                dtx: true,
+                red: room.e2ee_manager().encryption_type() == livekit::e2ee::EncryptionType::None
+                    && TrackPublishOptions::default().red,
+                ..Default::default()
+            };
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                room.local_participant()
+                    .publish_track(LocalTrack::Audio(track.clone()), options),
+            )
+            .await
+            .map_err(|_| "publish-timeout")?
+            .map_err(|_| "publish-failed")?;
+            self.track = Some(track);
+        }
+        Ok(json!({ "armed": true }))
+    }
+
+    pub fn silence(&mut self, device: &DeviceWorker) -> Result<(), &'static str> {
+        if let Some(track) = &self.track {
+            track.mute();
+        }
+        self.effective_input = None;
+        if self.active_input.take().is_some() {
+            device.call(|_| {
+                LkRuntime::instance()
+                    .pc_factory()
+                    .set_owner_input(false, "")
+                    .then_some(())
+                    .ok_or(crate::device_worker::PROBE_TIMEOUT)
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn mic(&mut self, request: MicIntent, room: &Room, device: &DeviceWorker) -> Reply {
+        if !request.enabled {
+            self.silence(device)?;
+            return Ok(json!({ "enabled": false }));
+        }
+        if request
+            .input_device
+            .as_ref()
+            .is_some_and(|id| id.is_empty() || id.len() > 512 || id.chars().any(char::is_control))
+        {
+            return Err("bad-payload");
+        }
+        if room.connection_state() != ConnectionState::Connected {
+            self.silence(device)?;
+            return Err("transport-unavailable");
+        }
+        if self.track.is_none() {
+            return Err("not-armed");
+        }
+        if !Self::mic_permitted(room) {
+            self.silence(device)?;
+            return Err("publish-failed");
+        }
+        if self.active_input.as_ref() != Some(&request.input_device) {
+            self.silence(device)?;
+            let requested = request.input_device.clone();
+            self.effective_input = Some(device.call(move |_| {
+                let id = crate::audio::input_endpoint(requested.as_deref())?;
+                LkRuntime::instance()
+                    .pc_factory()
+                    .set_owner_input(true, &id)
+                    .then_some(id)
+                    .ok_or("input-unavailable")
+            })?);
+            self.active_input = Some(request.input_device);
+        }
+        // Device acquisition can block while the SFU revokes this seat.
+        if room.connection_state() != ConnectionState::Connected || !Self::mic_permitted(room) {
+            self.silence(device)?;
+            return Err("transport-unavailable");
+        }
+        self.track.as_ref().unwrap().unmute();
+        Ok(json!({ "enabled": true }))
+    }
+
+    pub fn poll_input(&mut self, device: &DeviceWorker) -> Result<(), &'static str> {
+        let Some(requested) = self.active_input.clone() else {
+            return Ok(());
+        };
+        let current = self.effective_input.clone();
+        let checked = device.call(move |_| {
+            let id = crate::audio::input_endpoint(requested.as_deref())?;
+            if current.as_ref() == Some(&id) {
+                input_healthy().then_some(id).ok_or("input-unavailable")
+            } else {
+                // A communications-default change closes the previous microphone
+                // before recording from the new endpoint on the same publication.
+                LkRuntime::instance()
+                    .pc_factory()
+                    .set_owner_input(true, &id)
+                    .then_some(id)
+                    .ok_or("input-unavailable")
+            }
+        });
+        match checked {
+            Ok(id) => {
+                self.effective_input = Some(id);
+                Ok(())
+            }
+            Err(code) => {
+                self.silence(device)?;
+                Err(code)
+            }
+        }
+    }
+
+    pub fn retired_by(&self, event: Option<&RoomEvent>, room: &Room) -> bool {
+        if let Some(RoomEvent::ParticipantPermissionChanged {
+            participant: Participant::Local(_),
+            permission,
+        }) = event
+        {
+            let permits = permission.as_ref().is_some_and(|p| {
+                p.can_publish
+                    && (p.can_publish_sources.is_empty()
+                        || p.can_publish_sources()
+                            .any(|source| TrackSource::from(source) == TrackSource::Microphone))
+            });
+            if self.track.is_some() && (!permits || !Self::mic_permitted(room)) {
+                return true;
+            }
+        }
+        if let Some(RoomEvent::LocalTrackUnpublished { publication, .. }) = event {
+            return publication.source() == TrackSource::Microphone;
+        }
+        matches!(
+            event,
+            None | Some(
+                RoomEvent::Reconnecting
+                    | RoomEvent::Disconnected { .. }
+                    | RoomEvent::ConnectionStateChanged(
+                        ConnectionState::Reconnecting | ConnectionState::Disconnected
+                    )
+            )
+        )
+    }
+}
+
+#[cfg(feature = "receive-test")]
+pub async fn test_tx(room: &Room) -> Reply {
+    use livekit::webrtc::stats::RtcStats;
+    let stats = room.get_stats().await.map_err(|_| "stats-failed")?;
+    let tx = stats
+        .publisher_stats
+        .iter()
+        .find_map(|s| match s {
+            RtcStats::OutboundRtp(v) if v.stream.kind == "audio" => Some(v),
+            _ => None,
+        })
+        .ok_or("stats-failed")?;
+    let formats: Vec<_> = stats
+        .publisher_stats
+        .iter()
+        .filter_map(|s| match s {
+            RtcStats::Codec(v) if v.codec.mime_type.eq_ignore_ascii_case("audio/opus") => {
+                Some(v.codec.sdp_fmtp_line.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    Ok(json!({ "packets": tx.sent.packets_sent, "bytes": tx.sent.bytes_sent, "formats": formats }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn owner_join_requires_distinct_generation_bound_identity() {
+        let mut payload = json!({"identity":"ordinary1","generation":"0".repeat(32),"room":"main","url":"ws://host"});
+        assert!(Owner::from_join(&mut payload).is_err());
+        let mut payload = json!({"identity":format!("ordinary1#owner.{}", "a".repeat(32)),"generation":"b".repeat(32),"room":"main","url":"ws://host"});
+        let owner = Owner::from_join(&mut payload).unwrap();
+        assert_eq!(owner.receipt()["captureInitialized"], false);
+        assert_eq!(payload, json!({"url":"ws://host"}));
+    }
+}

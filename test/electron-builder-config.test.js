@@ -22,6 +22,11 @@ const requiredStartupAssets = [
   'electron/ui/kit/fonts/onest-latin.woff2',
   'electron/native/capture-frames.js',
   'electron/native/capture-relay.js',
+  'electron/ui/private-media/index.html',
+  'electron/ui/private-media/preload.js',
+  'electron/ui/private-media/livekit-client.e2ee.worker.js',
+  'electron/ui/private-media/desktop-audio-source.worklet.js',
+  'electron/ui/private-media/LIVEKIT-LICENSE',
   'electron/ui/app-topbar.css',
   'electron/ui/app-topbar.html',
   'electron/ui/connection-lost.html',
@@ -223,6 +228,7 @@ describe('electron-builder config', () => {
       'electron/ui/connection-lost.html',
       'electron/ui/renderer-recovery.html',
       'electron/ui/screen-picker-preview.html',
+      'electron/ui/private-media/index.html',
       'electron/ui/update-splash.html',
       'electron/ui/overlay.html'
     ].flatMap((filePath) => collectHtmlAssetReferences(path.join(rootDir, filePath)));

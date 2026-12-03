@@ -48,6 +48,37 @@ function createElectronMock() {
   };
 }
 
+test('a new renderer cannot acquire the microphone while the previous native owner is draining', async (t) => {
+  const electron = createElectronMock();
+  let check, request;
+  const session = electron.session.defaultSession;
+  session.setPermissionCheckHandler = fn => { check = fn; };
+  session.setPermissionRequestHandler = fn => { request = fn; };
+  const load = Module._load;
+  t.mock.method(Module, '_load', function(name, ...args) {
+    return name === 'electron' ? electron : load.call(this, name, ...args);
+  });
+  const modulePath = require.resolve('../electron/app/bootstrap');
+  delete require.cache[modulePath];
+  t.after(() => { delete require.cache[modulePath]; });
+  let exited = false;
+  require(modulePath).createAppBootstrap({
+    allowedSessionPermissions: new Set(['media']), log: { warn() {} },
+    isPermissionContextTrusted: () => true, canBrowserCapture: () => exited, grantMacMediaPermission: async () => true
+  }).configurePermissions();
+  const origin = 'https://voiceroom.ru';
+  const acquire = mediaTypes => new Promise(resolve => request({}, 'media', resolve, { mediaTypes }));
+  assert.equal(check({}, 'media', origin, { mediaType: 'audio' }), false);
+  assert.equal(check({}, 'media', origin, {}), false);
+  assert.equal(check({}, 'media', origin, { mediaType: 'video' }), true);
+  assert.equal(await acquire(['audio', 'video']), false);
+  assert.equal(await acquire([]), false);
+  assert.equal(await acquire(['video']), true);
+  exited = true;
+  assert.equal(check({}, 'media', origin, { mediaType: 'audio' }), true);
+  assert.equal(await acquire(['audio']), true);
+});
+
 test('main process module load tolerates an invalid startup app URL', () => {
   const mainPath = path.join(__dirname, '..', 'electron', 'main.js');
   const originalVoiceRoomUrl = process.env.VOICE_ROOM_URL;

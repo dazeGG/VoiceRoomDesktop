@@ -43,6 +43,7 @@ function createAppBootstrap({
   onMainWindowCreated = () => {},
   startupTimings,
   mainWindowArguments = [],
+  canBrowserCapture = () => true,
   resolveLaunchUrl = () => appUrl,
   devDiagnostics,
   previewEnabled,
@@ -71,6 +72,11 @@ function createAppBootstrap({
         return;
       }
 
+      if (permission === 'media' && !canBrowserCapture()
+          && (!details.mediaTypes?.length || details.mediaTypes.includes('audio'))) {
+        callback(false);
+        return;
+      }
       if (permission === 'media' && process.platform === 'darwin') {
         grantMacMediaPermission(details).then((granted) => {
           if (!granted) {
@@ -88,6 +94,7 @@ function createAppBootstrap({
     });
 
     defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details = {}) => {
+      if (permission === 'media' && details.mediaType !== 'video' && !canBrowserCapture()) return false;
       if (!allowedSessionPermissions.has(permission)) {
         return false;
       }

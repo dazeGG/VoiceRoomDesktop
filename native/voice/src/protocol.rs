@@ -21,6 +21,12 @@ pub struct Frame {
     pub payload: Value,
 }
 
+// Wipe the raw IPC buffer (including any serialized admission or key) before returning it to the allocator.
+pub fn erase(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
+}
+
 pub fn read(input: &mut impl Read) -> Result<Option<Frame>, &'static str> {
     let mut len = [0; 4];
     match input.read(&mut len[..1]) {
@@ -34,9 +40,12 @@ pub fn read(input: &mut impl Read) -> Result<Option<Frame>, &'static str> {
         return Err("frame-size");
     }
     let mut bytes = vec![0; len];
-    input.read_exact(&mut bytes).map_err(|_| "bad-frame")?;
-    let frame = serde_json::from_slice(&bytes).map_err(|_| "bad-frame")?;
-    Ok(Some(frame))
+    let frame = input
+        .read_exact(&mut bytes)
+        .map_err(|_| "bad-frame")
+        .and_then(|_| serde_json::from_slice(&bytes).map_err(|_| "bad-frame"));
+    erase(&mut bytes);
+    frame.map(Some)
 }
 
 pub fn write(output: &mut impl Write, frame: &Frame) -> io::Result<()> {

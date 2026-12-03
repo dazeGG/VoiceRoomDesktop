@@ -95,8 +95,9 @@ jobs:
   build-windows:
     name: Build Windows release artifacts
     needs: validate
-    runs-on: windows-2022
-    timeout-minutes: 45
+    # This image includes PostgreSQL 17 and the VS 2022 toolchain.
+    runs-on: windows-2025
+    timeout-minutes: 65
     env:
       VOICE_ROOM_NATIVE_CAPTURE_SMOKE: '1'
       VOICE_ROOM_URL: ${{ vars.VOICE_ROOM_URL || 'https://voiceroom.ru' }}
@@ -137,6 +138,11 @@ jobs:
       - name: Run production Electron capture bridge smoke
         run: node --test test/electron-message-port.test.js
 
+      - name: Verify Windows benchmark process accounting
+        env:
+          VOICE_ROOM_TEST_PERF_JOB: '1'
+        run: node --test test/native-voice-performance.test.js
+
       - name: Build native voice from a clean WebRTC download
         run: node scripts/build-native-voice.js
 
@@ -157,7 +163,34 @@ jobs:
       - name: Build native voice receive integration binaries
         run: node scripts/build-native-voice.js --cargo build --release --locked --features receive-test --bins --examples
 
-      - name: Verify native voice receive and output recovery
+      - name: Checkout matching web call engine for native interoperability
+        uses: actions/checkout@v4
+        with:
+          repository: dazeGG/VoiceRoom
+          ref: ${{ vars.VOICE_ROOM_NATIVE_INTEROP_REF || 'b049e743f90efa046c5cbfe3b5121b2cb20c8fc0' }}
+          path: .native-interop-web
+          persist-credentials: false
+          # The private call fixture compares against the last supported browser.
+          fetch-depth: 0
+
+      - name: Set up the web SDK toolchain
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+          cache: npm
+          cache-dependency-path: .native-interop-web/package-lock.json
+
+      - name: Install pinned web and Chromium dependencies
+        working-directory: .native-interop-web
+        shell: pwsh
+        run: |
+          git cat-file -e '14deecf76744507c55c85de3d75206643bbfd85f:packages/call/src/engine/e2ee/key-agreement.ts'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx --no playwright install chromium
+
+      - name: Prepare pinned LiveKit for voice qualification
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'livekit-windows.zip'
@@ -167,8 +200,61 @@ jobs:
             throw 'LiveKit archive SHA-256 mismatch'
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $directory
-          $env:VR_VOICE_TEST_LIVEKIT = Join-Path $directory 'livekit-server.exe'
-          node --test test/native-voice-receive.test.js
+          "VR_VOICE_TEST_LIVEKIT=$((Resolve-Path (Join-Path $directory 'livekit-server.exe')).Path)" >> $env:GITHUB_ENV
+          "VR_VOICE_TEST_WEB=$((Resolve-Path .native-interop-web).Path)" >> $env:GITHUB_ENV
+          "VR_VOICE_TEST_OWNER_HELPER=$((Resolve-Path native/voice/target/x86_64-pc-windows-msvc/release/voiceroom-voice.exe).Path)" >> $env:GITHUB_ENV
+
+      - name: Verify the native voice helpers, encrypted agreement and Chromium handoff
+        shell: pwsh
+        env:
+          VR_VOICE_TEST_PTT_PAIRS: '50'
+          VR_PRIVATE_MIXED_FIXTURE: '1'
+        run: |
+          node scripts/build-private-agreement.js --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/stage-private-media-sdk.js --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/stage-private-media-profiles.js --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $suites = @(
+            'test/native-voice-receive.test.js'
+            'test/native-voice-browser-receive.test.js'
+            'test/native-voice-owner-capture.test.js'
+            'test/native-voice-owner-entry.test.js'
+            'test/native-voice-dsp.test.js'
+            'test/native-voice-encryption.test.js'
+            'test/native-voice-private.test.js'
+            'test/native-private-media-electron.test.js'
+            'test/native-voice-mixed-video.test.js'
+          )
+          node --test --test-reporter=tap --test-concurrency=1 @suites | Tee-Object -Variable results
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $unexpectedSkips = $results -match '^\s*ok \d+ .* # SKIP' -notmatch '# SKIP set VR_VOICE_TEST_WASAPI_OUTPUT '
+          if ($unexpectedSkips) { throw "Required helper tests skipped: $unexpectedSkips" }
+
+      - name: Verify authenticated ordinary and private media handoff with PostgreSQL
+        working-directory: .native-interop-web/apps/api
+        shell: pwsh
+        env:
+          VR_PRIVATE_ADMITTED_ELECTRON: '1'
+          VR_VOICE_TEST_PRIVATE_DESKTOP: ${{ github.workspace }}
+          TEST_DATABASE_URL: postgres://postgres:root@127.0.0.1:5432/postgres
+        run: |
+          # This hosted VM is dedicated to the job. The API harness creates its
+          # own migrated databases and drops each after the corresponding test.
+          Set-Service postgresql-x64-17 -StartupType Manual
+          Start-Service postgresql-x64-17
+          try {
+            $env:VR_VOICE_TEST_PRIVATE_HELPER = $env:VR_VOICE_TEST_OWNER_HELPER
+            $env:VR_VOICE_TEST_SENDER = (Resolve-Path (Join-Path $env:GITHUB_WORKSPACE 'native/voice/target/x86_64-pc-windows-msvc/release/examples/smoke_sender.exe')).Path
+            node --input-type=module -e "import {requireTestDatabase} from './test/require-test-database-url.ts'; await requireTestDatabase()"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            node --test --test-reporter=tap --test-concurrency=1 test/admission/integration/native-voice-admission.test.ts test/rings/integration/voice-call-lifecycle.test.ts | Tee-Object -Variable results
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($results -notcontains '# skipped 0') { throw 'Required call admission tests skipped' }
+          } finally {
+            Stop-Service postgresql-x64-17
+          }
 
       - name: Build Windows app
         run: npm run build:win

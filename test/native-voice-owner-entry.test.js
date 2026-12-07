@@ -62,7 +62,7 @@ test(
     assert.ok(Number.isInteger(pairs) && pairs >= 1 && pairs <= 50, 'expected 1 to 50 PTT pairs');
     const resolve = createRequire(path.resolve(web, 'package.json'));
     const { chromium } = resolve('playwright');
-    const { RoomServiceClient, TrackSource } = resolve('livekit-server-sdk');
+    const { RoomServiceClient, ServerError, TrackSource } = resolve('livekit-server-sdk');
     const app = await resolve('esbuild').build({
       stdin: {
         contents: readFileSync(path.join(__dirname, 'fixtures/native-voice-owner-entry.mjs'), 'utf8'),
@@ -125,6 +125,22 @@ test(
       generation = 'b'.repeat(32),
       leaseId = randomUUID();
     const identity = self + '#owner.' + leaseId.replaceAll('-', '');
+    async function retireParticipant(participantIdentity, label) {
+      try {
+        await admin.removeParticipant(room, participantIdentity);
+      } catch (error) {
+        const alreadyAbsent =
+          error instanceof ServerError &&
+          error.status === 404 &&
+          error.code === 'not_found' &&
+          error.message === 'participant does not exist';
+        if (!alreadyAbsent) throw error;
+      }
+      await until(
+        async () => !(await admin.listParticipants(room)).some((member) => member.identity === participantIdentity),
+        label,
+      );
+    }
     const browser = await chromium.launch({
       executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
       args: [
@@ -367,12 +383,7 @@ test(
           await publishMapping(true);
         } else if (action === 'media-retire') {
           const { identity: previous } = media;
-          if ((await admin.listParticipants(room)).some((member) => member.identity === previous))
-            await admin.removeParticipant(room, previous);
-          await until(
-            async () => !(await admin.listParticipants(room)).some((member) => member.identity === previous),
-            'previous companion physically retired',
-          );
+          await retireParticipant(previous, 'previous companion physically retired');
           retiredMedia.push(previous);
           media = undefined;
           await publishMapping(true);
@@ -400,12 +411,7 @@ test(
         activated = true;
         await publishMapping(true);
       } else if (action === 'legacy') {
-        if ((await admin.listParticipants(room)).some((p) => p.identity === identity))
-          await admin.removeParticipant(room, identity);
-        await until(
-          async () => !(await admin.listParticipants(room)).some((p) => p.identity === identity),
-          'SFU retirement',
-        );
+        await retireParticipant(identity, 'SFU retirement');
         fenced = true;
         await publishMapping(false);
       } else assert.equal(action, 'renew');
@@ -484,10 +490,11 @@ test(
     await assertNativeMicrophone();
 
     await page.evaluate(() => window.ownerEntry.screen());
-    assert.deepEqual([...media.sources].sort(), ['camera', 'screen_share', 'screen_share_audio']);
+    assert.deepEqual(media?.sources.toSorted(), ['camera', 'screen_share', 'screen_share_audio']);
     const cameraAndScreen = media.identity;
     assert.notEqual(cameraAndScreen, cameraOnly);
     assert.ok(retiredMedia.includes(cameraOnly));
+    await retireParticipant(cameraOnly, 'repeating companion retirement preserves confirmed absence');
     await listener.waitForFunction(
       (id) =>
         window.ownerEntry.frames(id, 'camera') >= 3 &&

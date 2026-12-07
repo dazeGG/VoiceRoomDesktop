@@ -50,7 +50,7 @@ function buildWindows(options = {}) {
     '/nologo',
     `/Fo:${objectDir}${path.sep}`,
     '/EHsc',
-    '/std:c++17',
+    '/std:c++20',
     '/permissive-',
     '/bigobj',
     '/O2',

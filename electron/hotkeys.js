@@ -99,7 +99,7 @@ function createRegistrationResult(active, backend = 'none', configurationId = 0)
   };
 }
 
-function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeHotkeys = null, log = console }) {
+function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeHotkeys = null, globalPushToTalk, log = console }) {
   let ipcMain = null;
   let owner = null;
   let ownerLifecycleListeners = [];
@@ -164,16 +164,19 @@ function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeH
   function sendAction(action, phase = 'pressed') {
     if (!registeredActions().has(action)) return false;
     if (action === 'push-to-talk') pushToTalkPressed = phase === 'pressed';
-    return sendToOwner(ACTION_CHANNEL, { action, configurationId, phase });
+    const pressId = action === 'push-to-talk' ? globalPushToTalk?.(owner, phase) : undefined;
+    return sendToOwner(ACTION_CHANNEL, { action, configurationId, phase, ...(pressId && { pressId }) });
   }
 
-  function releasePushToTalk() {
+  function releasePushToTalk(notify = true) {
     if (!pushToTalkPressed) return;
     pushToTalkPressed = false;
+    const pressId = globalPushToTalk?.(owner, 'released');
+    if (!notify) return;
     sendToOwner(ACTION_CHANNEL, {
       action: 'push-to-talk',
       configurationId,
-      phase: 'released'
+      phase: 'released', ...(pressId && { pressId })
     }, {
       deactivateOnFailure: false
     });
@@ -196,7 +199,7 @@ function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeH
   }
 
   function unregisterOwnedShortcuts({ notifyPushToTalkRelease = true } = {}) {
-    if (notifyPushToTalkRelease) releasePushToTalk();
+    releasePushToTalk(notifyPushToTalkRelease);
     nativeHotkeys?.stop?.();
     nativeRegistrations.clear();
     for (const accelerator of fallbackRegistrations.values()) {

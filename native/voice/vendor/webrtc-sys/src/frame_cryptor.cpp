@@ -17,6 +17,16 @@
 #include "livekit/frame_cryptor.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <deque>
+#include <mutex>
+#if defined(VOICEROOM_RECEIVE_TEST)
+#include <cstdio>
+#include <thread>
+#endif
 #include <memory>
 
 #include "absl/types/optional.h"
@@ -29,6 +39,137 @@
 #include "webrtc-sys/src/frame_cryptor.rs.h"
 
 namespace livekit_ffi {
+
+namespace {
+std::atomic_bool private_voice{false};
+}
+
+extern "C" void voice_enable_private_frames() { private_voice.store(true); }
+bool private_voice_process() { return private_voice.load(); }
+
+// Wrap only the dedicated private audio receiver. A new transcript invalidates all
+// in-flight decrypt callbacks. A bounded queue also bounds memory on authentication failure.
+struct PrivateReceiveState {
+  std::mutex mutex;
+  std::condition_variable drained;
+  uint64_t generation = 0;
+  int32_t slot = -1;
+  bool authenticated = false;
+  size_t delivering = 0;
+  std::deque<uintptr_t> pending;
+};
+
+class PrivateDecryptedSink : public webrtc::TransformedFrameCallback {
+ public:
+  PrivateDecryptedSink(std::shared_ptr<PrivateReceiveState> state,
+                       webrtc::scoped_refptr<webrtc::TransformedFrameCallback> sink)
+      : state_(std::move(state)), sink_(std::move(sink)) {}
+  void OnTransformedFrame(std::unique_ptr<webrtc::TransformableFrameInterface> frame) override {
+    {
+      std::lock_guard lock(state_->mutex);
+      auto& pending = state_->pending;
+      auto found = std::find(pending.begin(), pending.end(), reinterpret_cast<uintptr_t>(frame.get()));
+      if (found == pending.end() || state_->slot < 0 || frame->GetData().empty()) return;
+      pending.erase(found);
+#if defined(VOICEROOM_RECEIVE_TEST)
+      if (!state_->authenticated && std::getenv("VR_VOICE_TEST_ENDPOINTS"))
+        std::fputs("voice-test private authenticated\n", stderr);
+#endif
+      state_->authenticated = true;
+      ++state_->delivering;
+    }
+    sink_->OnTransformedFrame(std::move(frame));
+    {
+      std::lock_guard lock(state_->mutex);
+      if (--state_->delivering == 0) state_->drained.notify_all();
+    }
+  }
+ private:
+  std::shared_ptr<PrivateReceiveState> state_;
+  webrtc::scoped_refptr<webrtc::TransformedFrameCallback> sink_;
+};
+
+class PrivateAudioReceiver : public webrtc::FrameTransformerInterface {
+ public:
+  explicit PrivateAudioReceiver(webrtc::scoped_refptr<webrtc::FrameTransformerInterface> gcm)
+      : gcm_(std::move(gcm)) {}
+  std::weak_ptr<PrivateReceiveState> state() const { return state_; }
+  bool Configure(int32_t slot, uint64_t generation, bool terminal = false) {
+    std::lock_guard configure_lock(configure_mutex_);
+    if (retired_) return false;
+    retired_ = terminal;
+    std::unique_lock lock(state_->mutex);
+    if (slot != state_->slot || generation != state_->generation) {
+      state_->slot = -1;
+      state_->generation = generation;
+      state_->authenticated = false;
+      state_->pending.clear();
+#if defined(VOICEROOM_RECEIVE_TEST)
+      state_->drained.notify_all();
+#endif
+      // No previous-generation callback may still enter the decoder after this receipt.
+      // A stalled decoder is retired along with its dedicated private helper.
+      if (!state_->drained.wait_for(lock, std::chrono::milliseconds(150),
+                                    [&] { return state_->delivering == 0; })) {
+        std::_Exit(1);
+      }
+      state_->slot = slot;
+    }
+    return state_->authenticated;
+  }
+  void Transform(std::unique_ptr<webrtc::TransformableFrameInterface> frame) override {
+    {
+      std::lock_guard lock(state_->mutex);
+      const auto bytes = frame->GetData();
+      // Opus header, GCM tag, 96-bit IV, IV length and key slot.
+      if (state_->slot < 0 || bytes.size() < 31 || bytes[bytes.size() - 2] != 12 ||
+          bytes.back() != state_->slot) {
+        state_->authenticated = false;
+        return;
+      }
+      if (state_->pending.size() >= 128) state_->pending.pop_front();
+      state_->pending.push_back(reinterpret_cast<uintptr_t>(frame.get()));
+    }
+    gcm_->Transform(std::move(frame));
+  }
+  void RegisterTransformedFrameCallback(webrtc::scoped_refptr<webrtc::TransformedFrameCallback> sink) override {
+    gcm_->RegisterTransformedFrameCallback(webrtc::make_ref_counted<PrivateDecryptedSink>(state_, std::move(sink)));
+  }
+  void RegisterTransformedFrameSinkCallback(webrtc::scoped_refptr<webrtc::TransformedFrameCallback> sink, uint32_t ssrc) override {
+    gcm_->RegisterTransformedFrameSinkCallback(webrtc::make_ref_counted<PrivateDecryptedSink>(state_, std::move(sink)), ssrc);
+  }
+  void UnregisterTransformedFrameCallback() override { gcm_->UnregisterTransformedFrameCallback(); }
+  void UnregisterTransformedFrameSinkCallback(uint32_t ssrc) override { gcm_->UnregisterTransformedFrameSinkCallback(ssrc); }
+ private:
+  std::mutex configure_mutex_;
+  bool retired_ = false;
+  std::shared_ptr<PrivateReceiveState> state_ = std::make_shared<PrivateReceiveState>();
+  webrtc::scoped_refptr<webrtc::FrameTransformerInterface> gcm_;
+};
+
+#if defined(VOICEROOM_RECEIVE_TEST)
+extern "C" bool voice_test_private_delivery_cutoff() {
+  auto receiver = webrtc::make_ref_counted<PrivateAudioReceiver>(nullptr);
+  receiver->Configure(0, 1);
+  auto state = receiver->state().lock();
+  std::unique_lock lock(state->mutex);
+  ++state->delivering;
+  std::atomic_bool returned{false};
+  std::thread retire([&] {
+    receiver->Configure(-1, 2);
+    returned.store(true);
+  });
+  // Wait until the old slot is closed while a delivery remains inside the decoder.
+  const bool closed = state->drained.wait_for(lock, std::chrono::seconds(2),
+      [&] { return state->slot == -1 && state->generation == 2; });
+  const bool waiting = !returned.load();
+  --state->delivering;
+  state->drained.notify_all();
+  lock.unlock();
+  retire.join();
+  return closed && waiting && returned.load();
+}
+#endif
 
 class ChainedFrameTransformer : public webrtc::FrameTransformerInterface,
                                 public webrtc::TransformedFrameCallback {
@@ -141,8 +282,8 @@ FrameCryptor::FrameCryptor(
       new webrtc::FrameCryptorTransformer(rtc_runtime->signaling_thread(),
                                           participant_id, mediaType, algorithm,
                                           key_provider_));
+  e2ee_transformer_->SetEnabled(private_voice_process());
   sender->SetEncoderToPacketizerFrameTransformer(e2ee_transformer_);
-  e2ee_transformer_->SetEnabled(false);
 }
 
 FrameCryptor::FrameCryptor(
@@ -163,11 +304,19 @@ FrameCryptor::FrameCryptor(
       new webrtc::FrameCryptorTransformer(rtc_runtime->signaling_thread(),
                                           participant_id, mediaType, algorithm,
                                           key_provider_));
-  receiver->SetDepacketizerToDecoderFrameTransformer(e2ee_transformer_);
-  e2ee_transformer_->SetEnabled(false);
+  e2ee_transformer_->SetEnabled(private_voice_process());
+  if (private_voice_process() && mediaType == webrtc::FrameCryptorTransformer::MediaType::kAudioFrame) {
+    private_receiver_ = webrtc::make_ref_counted<PrivateAudioReceiver>(e2ee_transformer_);
+    receiver->SetDepacketizerToDecoderFrameTransformer(private_receiver_);
+  } else {
+    receiver->SetDepacketizerToDecoderFrameTransformer(e2ee_transformer_);
+  }
 }
 
 FrameCryptor::~FrameCryptor() {
+  // LiveKit can erase this cryptor from its map before the room event reaches Rust.
+  // The receiver may still hold its transformer; retire it before releasing ownership.
+  if (private_receiver_) private_receiver_->Configure(-1, 0, true);
   if (observer_) {
     unregister_observer();
   }
@@ -177,7 +326,7 @@ void FrameCryptor::register_observer(
     rust::Box<RtcFrameCryptorObserverWrapper> observer) const {
   webrtc::MutexLock lock(&mutex_);
   observer_ = webrtc::make_ref_counted<NativeFrameCryptorObserver>(
-      std::move(observer), this);
+      std::move(observer), private_receiver_ ? private_receiver_->state() : std::weak_ptr<PrivateReceiveState>{});
   e2ee_transformer_->RegisterFrameCryptorTransformerObserver(observer_);
 }
 
@@ -223,21 +372,33 @@ void FrameCryptor::set_packet_trailer_handler(
 
 NativeFrameCryptorObserver::NativeFrameCryptorObserver(
     rust::Box<RtcFrameCryptorObserverWrapper> observer,
-    const FrameCryptor* fc)
-    : observer_(std::move(observer)), fc_(fc) {}
+    std::weak_ptr<PrivateReceiveState> receive_state)
+    : observer_(std::move(observer)), receive_state_(std::move(receive_state)) {}
 
 NativeFrameCryptorObserver::~NativeFrameCryptorObserver() {}
 
 void NativeFrameCryptorObserver::OnFrameCryptionStateChanged(
     const std::string participant_id,
     webrtc::FrameCryptionState state) {
+  if (state != webrtc::FrameCryptionState::kOk) {
+    if (auto receive = receive_state_.lock()) {
+      std::lock_guard lock(receive->mutex);
+      receive->authenticated = false;
+    }
+  }
   observer_->on_frame_cryption_state_change(
       participant_id, static_cast<FrameCryptionState>(state));
 }
 
 void FrameCryptor::set_enabled(bool enabled) const {
+  // The SDK's disabled transform forwards clear frames. This process only carries encrypted audio.
+  if (private_receiver_ && !enabled) private_receiver_->Configure(-1, 0, true);
   webrtc::MutexLock lock(&mutex_);
-  e2ee_transformer_->SetEnabled(enabled);
+  e2ee_transformer_->SetEnabled(enabled || private_voice_process());
+}
+
+bool FrameCryptor::configure_private_receiver(int32_t slot, uint64_t generation) const {
+  return private_receiver_ && private_receiver_->Configure(slot, generation);
 }
 
 bool FrameCryptor::enabled() const {

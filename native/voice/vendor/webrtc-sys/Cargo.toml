@@ -31,6 +31,7 @@ mode = "powerset"
 [features]
 default = []
 voice-receive-test = []
+windows-mf-video = []
 
 [lib]
 name = "webrtc_sys"

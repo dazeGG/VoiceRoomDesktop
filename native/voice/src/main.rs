@@ -1,9 +1,16 @@
 mod audio;
+mod browser_playout;
+mod device_worker;
+mod media_snapshot;
+mod mixed_video;
+mod owner_capture;
 mod parent;
+mod private_call;
 mod protocol;
 mod stats;
 
 use audio::Output;
+use device_worker::{DeviceWorker, PROBE_TIMEOUT};
 use livekit::prelude::*;
 use protocol::{Frame, VERSION};
 use serde::Deserialize;
@@ -11,12 +18,14 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     io::{self, Write},
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::mpsc,
     time::{interval, timeout, MissedTickBehavior},
 };
+use voiceroom_voice::media_publish::hardware_h264;
 
 type Reply = Result<Value, &'static str>;
 
@@ -86,10 +95,22 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Receive,
+    Owner,
+    Private,
+}
+
 struct Session {
-    room: Room,
+    browser: Option<Arc<browser_playout::Playout>>,
+    video: Option<mixed_video::Worker>,
+    private: Option<private_call::PrivateCall>,
+    owner: Option<owner_capture::Owner>,
+    room: Arc<Room>,
     events: mpsc::UnboundedReceiver<RoomEvent>,
-    output: Output,
+    device: DeviceWorker,
+    device_state: Value,
     tracks: HashSet<String>,
     stats: stats::ReceiverStats,
     volumes: HashMap<String, f64>,
@@ -97,7 +118,15 @@ struct Session {
 }
 
 impl Session {
-    async fn connect(join: Join) -> Result<Self, &'static str> {
+    async fn connect(
+        join: Join,
+        device: &DeviceWorker,
+        private: Option<private_call::PrivateCall>,
+        dynacast: bool,
+    ) -> Result<Self, &'static str> {
+        if private.is_some() && (!join.muted || !join.tracks.is_empty()) {
+            return Err("bad-payload");
+        }
         validate_tracks(&join.tracks)?;
         validate_volumes(Some(&join.volumes), Some(join.master_volume))?;
         if join.token.is_empty()
@@ -107,20 +136,40 @@ impl Session {
         {
             return Err("bad-payload");
         }
-        let output = Output::new(join.output_device)?;
+        let selected = join.output_device;
+        let device_state = device.call(move |slot| {
+            let output = Output::new(selected)?;
+            let state = output.state();
+            *slot = Some(output);
+            Ok(state)
+        })?;
         let mut options = RoomOptions::default();
         options.auto_subscribe = false;
-        let (room, events) = timeout(
+        options.dynacast = dynacast;
+        options.encryption = private.as_ref().map(private_call::PrivateCall::options);
+        let connected = timeout(
             Duration::from_secs(10),
             Room::connect(&join.url, &join.token, options),
         )
         .await
-        .map_err(|_| "join-timeout")?
-        .map_err(|_| "join-failed")?;
+        .map_err(|_| "join-timeout")
+        .and_then(|result| result.map_err(|_| "join-failed"));
+        let (room, events) = match connected {
+            Ok(connected) => connected,
+            Err(error) => {
+                device.close_output()?;
+                return Err(error);
+            }
+        };
         let mut session = Self {
-            room,
+            browser: None,
+            video: None,
+            private,
+            owner: None,
+            room: Arc::new(room),
             events,
-            output,
+            device: device.clone(),
+            device_state,
             tracks: join.tracks,
             stats: stats::ReceiverStats::default(),
             volumes: join.volumes,
@@ -128,9 +177,31 @@ impl Session {
         };
         session.reconcile();
         if !join.muted {
-            session.output.unmute(session.should_render());
+            session.update(Update {
+                muted: Some(false),
+                ..Update::default()
+            })?;
         }
         Ok(session)
+    }
+
+    fn suspend_private(&mut self) -> Result<(), &'static str> {
+        if let Some(private) = &mut self.private {
+            if let Some(route) = &self.browser {
+                route.stop();
+            }
+            if let Some(owner) = &mut self.owner {
+                owner.silence(&self.device)?;
+            }
+            private.suspend(&self.room);
+            self.device_state = self.device.with_output(|output| {
+                output.end_browser_playout();
+                output.mute();
+                Ok(output.state())
+            })?;
+            self.reconcile();
+        }
+        Ok(())
     }
 
     fn reconcile(&self) {
@@ -138,18 +209,28 @@ impl Session {
         let canonical = identity
             .as_str()
             .split_once("#voice.")
+            .or_else(|| identity.as_str().split_once("#owner."))
             .map(|(peer, _)| peer);
         let mut subscriptions = Vec::new();
         for participant in self.room.remote_participants().into_values() {
-            let is_self = canonical == Some(participant.identity().as_str());
+            let remote_identity = participant.identity();
+            let remote_peer = remote_identity.as_str().split('#').next();
+            let is_self = canonical.is_some() && canonical == remote_peer;
             for publication in participant.track_publications().into_values() {
                 let sid = publication.sid();
                 let desired = !is_self
+                    && self
+                        .private
+                        .as_ref()
+                        .is_none_or(|call| call.permits(&self.room, &participant, &publication))
                     && publication.kind() == TrackKind::Audio
                     && publication.source() == TrackSource::Microphone
                     && self.tracks.contains(sid.as_str());
                 if let Some(RemoteTrack::Audio(track)) = publication.track() {
-                    let gain = if desired {
+                    let authenticated = self.private.as_ref().is_none_or(|p| {
+                        p.authenticated_receiver(&self.room, &participant, &publication, desired)
+                    });
+                    let gain = if desired && authenticated {
                         self.volumes
                             .get(sid.as_str())
                             .copied()
@@ -161,8 +242,14 @@ impl Session {
                     };
                     track.rtc_track().set_remote_volume(gain);
                 }
-                if desired != publication.is_desired() {
-                    subscriptions.push((publication, desired));
+                let retain = !desired
+                    && self.tracks.contains(sid.as_str())
+                    && self.private.as_ref().is_some_and(|p| {
+                        p.retains_receiver(&self.room, &participant, &publication)
+                    });
+                let subscribed = desired || retain;
+                if subscribed != publication.is_desired() {
+                    subscriptions.push((publication, subscribed));
                 }
             }
         }
@@ -173,14 +260,31 @@ impl Session {
 
     fn should_render(&self) -> bool {
         self.room.connection_state() == ConnectionState::Connected
-            && !self.tracks.is_empty()
-            && self.room.remote_participants().into_values().any(|peer| {
-                peer.track_publications().into_values().any(|publication| {
-                    publication.is_desired()
-                        && publication.track().is_some()
-                        && self.tracks.contains(publication.sid().as_str())
-                })
-            })
+            && self
+                .private
+                .as_ref()
+                .is_none_or(|call| call.activated(&self.room))
+            && (self.browser.as_ref().is_some_and(|route| route.running())
+                || (!self.tracks.is_empty()
+                    && self.room.remote_participants().into_values().any(|peer| {
+                        peer.track_publications().into_values().any(|publication| {
+                            publication.is_desired()
+                                && publication.track().is_some()
+                                && self.tracks.contains(publication.sid().as_str())
+                                && self.private.as_ref().is_none_or(|p| {
+                                    p.authenticated_receiver(&self.room, &peer, &publication, true)
+                                })
+                        })
+                    })))
+    }
+
+    fn reported_device(&self) -> Value {
+        let mut state = self.device_state.clone();
+        if let Some(owner) = &self.owner {
+            state["captureEnabled"] = owner.capturing().into();
+            state["captureInitialized"] = owner.capturing().into();
+        }
+        state
     }
 
     fn transport(&self) -> Value {
@@ -192,14 +296,23 @@ impl Session {
         json!({ "state": state })
     }
 
-    async fn stats(&mut self) -> Reply {
+    async fn stats(&mut self, mut device_health: Value) -> Reply {
+        let sampled = Instant::now();
         let stats = timeout(Duration::from_millis(750), self.room.get_stats())
             .await
             .map_err(|_| "stats-timeout")?
             .map_err(|_| "stats-failed")?;
-        Ok(self
+        let mut sample = self
             .stats
-            .sample([&stats.subscriber_stats, &stats.publisher_stats]))
+            .sample([&stats.subscriber_stats, &stats.publisher_stats]);
+        if let Some(age) = device_health["lastRenderPullAgeMs"].as_u64() {
+            device_health["lastRenderPullAgeMs"] =
+                (age + sampled.elapsed().as_millis() as u64).into();
+        }
+        if let (Value::Object(fields), Value::Object(health)) = (&mut sample, device_health) {
+            fields.extend(health);
+        }
+        Ok(sample)
     }
 
     fn update(&mut self, update: Update) -> Reply {
@@ -207,8 +320,25 @@ impl Session {
             validate_tracks(tracks)?;
         }
         validate_volumes(update.volumes.as_ref(), update.master_volume)?;
+        let browser = self
+            .browser
+            .as_ref()
+            .filter(|route| route.running())
+            .cloned();
+        let changing_output = update.output_device.is_some() || update.muted.is_some();
+        if changing_output {
+            if let Some(route) = &browser {
+                route.mute(true);
+            }
+        }
+        if let (Some(private), Some(muted)) = (&mut self.private, update.muted) {
+            private.output_requested = !muted;
+        }
         if update.muted == Some(true) {
-            self.output.mute();
+            self.device_state = self.device.with_output(|output| {
+                output.mute();
+                Ok(output.state())
+            })?;
         }
         let reconcile =
             update.tracks.is_some() || update.volumes.is_some() || update.master_volume.is_some();
@@ -220,22 +350,82 @@ impl Session {
         }
         if let Some(master_volume) = update.master_volume {
             self.master_volume = master_volume;
+            if self.private.is_some() {
+                if let Some(route) = &browser {
+                    route.set_gain(master_volume);
+                }
+            }
         }
         if reconcile {
             self.reconcile();
         }
-        if let Some(device) = update.output_device {
-            self.output.set_device(device, self.should_render());
+        let unmute =
+            update.muted == Some(false) && (self.private.is_none() || self.should_render());
+        if update.output_device.is_some() || unmute {
+            let render = self.should_render();
+            let qualify = browser.is_some();
+            self.device_state = self.device.with_output(move |output| {
+                if let Some(device) = update.output_device {
+                    output.set_device(device, render);
+                }
+                if unmute {
+                    output.unmute(render);
+                }
+                if qualify {
+                    output.qualify_browser_playout()?;
+                }
+                Ok(output.state())
+            })?;
         }
-        if update.muted == Some(false) {
-            self.output.unmute(self.should_render());
+        if changing_output {
+            if let Some(route) = browser {
+                route.mute(self.device_state["muted"] == true);
+            }
         }
-        Ok(self.output.state())
+        Ok(self.reported_device())
     }
 
-    async fn close(self) -> Reply {
-        let mut output = self.output;
-        output.mute();
+    fn sync_private_output(&mut self) -> Result<(), &'static str> {
+        let Some(private) = &self.private else {
+            return Ok(());
+        };
+        let play = private.output_requested && self.should_render();
+        if self.device_state["muted"] == play {
+            let qualify = self.browser.as_ref().is_some_and(|route| route.running());
+            if !play {
+                if let Some(route) = &self.browser {
+                    route.mute(true);
+                }
+            }
+            self.device_state = self.device.with_output(move |output| {
+                if play {
+                    output.unmute(true);
+                    if qualify {
+                        output.qualify_browser_playout()?;
+                    }
+                } else {
+                    output.mute();
+                }
+                Ok(output.state())
+            })?;
+            if let Some(route) = &self.browser {
+                route.mute(!play);
+            }
+        }
+        Ok(())
+    }
+
+    async fn close(mut self) -> Reply {
+        if let Some(route) = self.browser.take() {
+            route.stop();
+        }
+        self.video.take();
+        if self.private.is_some() {
+            self.suspend_private()?;
+        } else if let Some(owner) = &mut self.owner {
+            owner.silence(&self.device)?;
+        }
+        self.device.close_output()?;
         timeout(Duration::from_secs(2), self.room.close())
             .await
             .map_err(|_| "leave-timeout")?
@@ -290,26 +480,163 @@ fn empty(value: &Value) -> Result<(), &'static str> {
     }
 }
 
-async fn handle(session: &mut Option<Session>, kind: &str, payload: Value) -> Reply {
+async fn handle(
+    session: &mut Option<Session>,
+    device: &DeviceWorker,
+    kind: &str,
+    payload: Value,
+    mode: Mode,
+    secret: Option<private_call::Secret>,
+    raw_video: bool,
+) -> Reply {
+    let owner_mode = mode != Mode::Receive;
     match kind {
         "ping" => {
             empty(&payload)?;
             Ok(json!({}))
         }
+        "list-inputs" if owner_mode => {
+            empty(&payload)?;
+            device.call(|_| audio::list_inputs())
+        }
         "list-outputs" => {
             empty(&payload)?;
-            audio::list_outputs()
+            device.call(|_| audio::list_outputs())
         }
         "update" => session
             .as_mut()
             .ok_or("not-joined")?
             .update(decode(payload)?),
-        "join" => {
+        "owner-join" | "private-join"
+            if (kind == "owner-join" && mode == Mode::Owner)
+                || (kind == "private-join" && mode == Mode::Private) =>
+        {
             if session.is_some() {
                 return Err("already-joined");
             }
-            let joined = Session::connect(decode(payload)?).await?;
-            let state = joined.output.state();
+            let mut fields = payload;
+            let (private, owner) = if mode == Mode::Private {
+                let (private, owner) = private_call::PrivateCall::from_join(&mut fields)?;
+                (Some(private), owner)
+            } else {
+                (None, owner_capture::Owner::from_join(&mut fields)?)
+            };
+            let mut joined = Session::connect(decode(fields)?, device, private, raw_video).await?;
+            if !owner.matches(&joined.room)
+                || (mode == Mode::Owner && !owner_capture::Owner::readonly_bootstrap(&joined.room))
+                || joined
+                    .private
+                    .as_ref()
+                    .is_some_and(|p| !p.bootstrap(&joined.room))
+            {
+                joined.close().await?;
+                return Err("owner-mismatch");
+            }
+            let receipt = owner.receipt();
+            if mode == Mode::Owner {
+                joined.video = Some(mixed_video::Worker::default());
+            }
+            joined.owner = Some(owner);
+            *session = Some(joined);
+            Ok(receipt)
+        }
+        "private-snapshot" if mode == Mode::Private => {
+            empty(&payload)?;
+            let joined = session.as_ref().ok_or("not-joined")?;
+            Ok(joined
+                .private
+                .as_ref()
+                .ok_or("not-joined")?
+                .snapshot(&joined.room))
+        }
+        "private-attribute" | "private-key" if mode == Mode::Private => {
+            let joined = session.as_mut().ok_or("not-joined")?;
+            // Close the capture and render paths before changing either half of the transcript.
+            joined.suspend_private()?;
+            let private = joined.private.as_mut().ok_or("not-joined")?;
+            if kind == "private-key" {
+                let receipt = private.install(
+                    &joined.room,
+                    decode(payload)?,
+                    secret.ok_or("bad-payload")?,
+                )?;
+                joined.reconcile();
+                Ok(receipt)
+            } else {
+                private.publish(&joined.room, decode(payload)?).await
+            }
+        }
+        "owner-arm" if owner_mode => {
+            empty(&payload)?;
+            let joined = session.as_mut().ok_or("not-joined")?;
+            if let Some(private) = &joined.private {
+                private.wait_for_activation(&joined.room).await?;
+            }
+            let receipt = joined
+                .owner
+                .as_mut()
+                .ok_or("not-owner")?
+                .arm(&joined.room)
+                .await?;
+            if let Some(private) = &joined.private {
+                private.select_sender(&joined.room)?;
+            }
+            Ok(receipt)
+        }
+        #[cfg(feature = "receive-test")]
+        "test-owner-tx" if mode == Mode::Owner => {
+            empty(&payload)?;
+            let joined = session.as_ref().ok_or("not-joined")?;
+            owner_capture::test_tx(&joined.room).await
+        }
+        "owner-processing" if owner_mode => {
+            let joined = session.as_mut().ok_or("not-joined")?;
+            joined
+                .owner
+                .as_mut()
+                .ok_or("not-owner")?
+                .configure(decode(payload)?)
+        }
+        "owner-mic" if owner_mode => {
+            let request: owner_capture::MicIntent = decode(payload)?;
+            let joined = session.as_mut().ok_or("not-joined")?;
+            if request.enabled {
+                if let Some(private) = &joined.private {
+                    if !private.activated(&joined.room) {
+                        joined
+                            .owner
+                            .as_mut()
+                            .ok_or("not-owner")?
+                            .silence(&joined.device)?;
+                        return Err("private-agreement");
+                    }
+                    if let Err(code) = private.select_sender(&joined.room) {
+                        joined.suspend_private()?;
+                        return Err(code);
+                    }
+                }
+            }
+            joined
+                .owner
+                .as_mut()
+                .ok_or("not-owner")?
+                .mic(request, &joined.room, &joined.device)
+        }
+        "owner-snapshot" if owner_mode => {
+            empty(&payload)?;
+            let joined = session.as_mut().ok_or("not-joined")?;
+            joined
+                .owner
+                .as_mut()
+                .ok_or("not-owner")?
+                .snapshot(&joined.room)
+        }
+        "join" if !owner_mode => {
+            if session.is_some() {
+                return Err("already-joined");
+            }
+            let joined = Session::connect(decode(payload)?, device, None, false).await?;
+            let state = joined.reported_device();
             *session = Some(joined);
             Ok(state)
         }
@@ -346,9 +673,15 @@ async fn handle(session: &mut Option<Session>, kind: &str, payload: Value) -> Re
     }
 }
 
-fn emit(out: &mut impl Write, epoch: &str, id: u32, kind: &str, payload: Value) -> io::Result<()> {
+fn emit(
+    out: &Arc<Mutex<impl Write>>,
+    epoch: &str,
+    id: u32,
+    kind: &str,
+    payload: Value,
+) -> io::Result<()> {
     protocol::write(
-        out,
+        &mut *out.lock().map_err(|_| io::Error::other("output closed"))?,
         &Frame {
             v: VERSION,
             epoch: epoch.into(),
@@ -359,14 +692,136 @@ fn emit(out: &mut impl Write, epoch: &str, id: u32, kind: &str, payload: Value) 
     )
 }
 
-async fn run(epoch: &str, output: &mut impl Write) -> io::Result<()> {
+async fn run(
+    epoch: &str,
+    mode: Mode,
+    raw_video: bool,
+    writer: impl Write + Send + 'static,
+) -> io::Result<()> {
+    let owner_mode = mode != Mode::Receive;
+    if mode == Mode::Private {
+        private_call::enable_private_frames();
+    }
+    if owner_mode {
+        owner_capture::enable_processing();
+    }
+    let browser = Arc::new(browser_playout::Playout::default());
+    if owner_mode {
+        browser_playout::enable();
+    }
+    let output = Arc::new(Mutex::new(writer));
+    let device = DeviceWorker::new()?;
+    let mut capabilities = json!({ "receive": true, "capture": owner_mode, "publish": owner_mode, "outputSelection": true });
+    if mode == Mode::Private {
+        capabilities["privateVersion"] = 1.into();
+        capabilities["privatePlayoutVersion"] = 1.into();
+    } else if owner_mode {
+        capabilities["ownerVersion"] = 2.into();
+        capabilities["browserPlayoutVersion"] = 1.into();
+        if raw_video {
+            capabilities["rawVideoVersion"] = 1.into();
+            capabilities["rawVideoDemandVersion"] = 1.into();
+        }
+    }
+    emit(
+        &output,
+        epoch,
+        0,
+        "hello",
+        json!({
+            "helperVersion": env!("CARGO_PKG_VERSION"),
+            "capabilities": capabilities,
+        }),
+    )?;
+    emit(
+        &output,
+        epoch,
+        0,
+        "ready",
+        json!({ "captureInitialized": false }),
+    )?;
+
     let (tx, mut rx) = mpsc::channel(16);
+    let replies = Arc::clone(&output);
+    let input_epoch = epoch.to_owned();
+    let input_device = device.clone();
+    let input_browser = browser.clone();
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         loop {
-            match protocol::read(&mut input) {
-                Ok(Some(frame)) => {
-                    if tx.blocking_send(Ok(frame)).is_err() {
+            match mixed_video::read(
+                &mut input,
+                mode == Mode::Owner,
+                mode == Mode::Private,
+                raw_video,
+            ) {
+                Ok(Some((frame, mut bytes))) => {
+                    if mode == Mode::Private
+                        && frame.kind == "private-playout-stop"
+                        && frame.v == VERSION
+                        && frame.epoch == input_epoch
+                        && frame.id != 0
+                        && empty(&frame.payload).is_ok()
+                    {
+                        // Stop the render path even if SDK stats currently
+                        // block the command loop. The loop acknowledges reset.
+                        input_browser.mute(true);
+                    }
+                    // Stats, SDK and device operations can block the command loop.
+                    // Once the first packet qualifies the endpoint, the producer
+                    // only copies into a fixed mixer ring and acknowledges it.
+                    if matches!(frame.kind.as_str(), "owner-playout" | "private-playout")
+                        && frame.v == VERSION
+                        && frame.epoch == input_epoch
+                        && frame.id != 0
+                        && input_browser.running()
+                    {
+                        let (kind, reply) = match input_browser.push(frame.payload, &bytes) {
+                            Ok(data) => ("response", json!({"command":frame.kind,"data":data})),
+                            Err(code) => ("error", json!({"command":frame.kind,"code":code})),
+                        };
+                        if mode == Mode::Private {
+                            protocol::erase(&mut bytes);
+                        }
+                        if emit(&replies, &input_epoch, frame.id, kind, reply).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    if input_device.is_busy()
+                        && frame.kind == "ping"
+                        && frame.v == VERSION
+                        && frame.epoch == input_epoch
+                        && frame.id != 0
+                        && empty(&frame.payload).is_ok()
+                    {
+                        if emit(
+                            &replies,
+                            &input_epoch,
+                            frame.id,
+                            "response",
+                            json!({
+                                "command": "ping", "data": {}
+                            }),
+                        )
+                        .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    let secret = if mode == Mode::Private && frame.kind == "private-key" {
+                        match private_call::Secret::read(&mut input) {
+                            Ok(key) => Some(key),
+                            Err(code) => {
+                                let _ = tx.blocking_send(Err(code));
+                                break;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if tx.blocking_send(Ok((frame, bytes, secret))).is_err() {
                         break;
                     }
                 }
@@ -378,23 +833,6 @@ async fn run(epoch: &str, output: &mut impl Write) -> io::Result<()> {
             }
         }
     });
-    emit(
-        output,
-        epoch,
-        0,
-        "hello",
-        json!({
-            "helperVersion": env!("CARGO_PKG_VERSION"),
-            "capabilities": { "receive": true, "capture": false, "publish": false, "outputSelection": true },
-        }),
-    )?;
-    emit(
-        output,
-        epoch,
-        0,
-        "ready",
-        json!({ "captureInitialized": false }),
-    )?;
 
     let mut session: Option<Session> = None;
     let mut tick = interval(Duration::from_secs(1));
@@ -404,42 +842,122 @@ async fn run(epoch: &str, output: &mut impl Write) -> io::Result<()> {
         tokio::select! {
             request = rx.recv() => {
                 let Some(request) = request else { break };
-                let frame = match request {
+                let (frame, mut bytes, secret) = match request {
                     Ok(frame) => frame,
                     Err(code) => {
-                        emit(output, epoch, 0, "fault", json!({ "code": code }))?;
+                        emit(&output, epoch, 0, "fault", json!({ "code": code }))?;
                         break;
                     }
                 };
                 let shutdown = frame.kind == "shutdown" && empty(&frame.payload).is_ok();
+                if mode == Mode::Owner && frame.v == VERSION && frame.epoch == epoch && frame.id != 0 && mixed_video::command(&frame.kind) {
+                    if mixed_video::raw_command(&frame.kind) && !raw_video {
+                        emit(&output, epoch, frame.id, "error", json!({
+                            "command":frame.kind,"code":"video-hardware-unavailable"
+                        }))?;
+                        continue;
+                    }
+                    if let Some(joined) = &mut session {
+                        if let Some(video) = &mut joined.video {
+                            video.dispatch(joined.room.clone(), frame, bytes, output.clone())?;
+                            continue;
+                        }
+                    }
+                    emit(&output, epoch, frame.id, "error", json!({"command":frame.kind,"code":"not-owner"}))?;
+                    continue;
+                }
                 let result = if frame.v != VERSION { Err("version-mismatch") }
                     else if frame.epoch != epoch { Err("stale-epoch") }
                     else if frame.id == 0 { Err("bad-id") }
-                    else { handle(&mut session, &frame.kind, frame.payload).await };
+                    else if (frame.kind == "owner-playout" && mode == Mode::Owner)
+                        || (frame.kind == "private-playout" && mode == Mode::Private) {
+                        browser.first(session.as_mut(), frame.payload, &bytes)
+                    }
+                    else if frame.kind == "private-playout-stop" && mode == Mode::Private {
+                        empty(&frame.payload).and_then(|_| {
+                            browser.stop();
+                            if let Some(joined) = &mut session {
+                                joined.device.with_output(|output| {
+                                    output.end_browser_playout();
+                                    Ok(())
+                                })?;
+                                joined.sync_private_output()?;
+                            }
+                            Ok(json!({}))
+                        })
+                    }
+                    else { handle(&mut session, &device, &frame.kind, frame.payload, mode, secret, raw_video).await };
+                if mode == Mode::Private && frame.kind == "private-playout" { protocol::erase(&mut bytes); }
+                if result.is_ok() && matches!(frame.kind.as_str(), "owner-join" | "private-join") {
+                    session.as_mut().unwrap().browser = Some(browser.clone());
+                }
+                let device_timed_out = matches!(result, Err(PROBE_TIMEOUT));
+                let failed_arm = frame.kind == "owner-arm" && matches!(result, Err("publish-failed" | "publish-timeout"));
                 let successful = result.is_ok();
                 let command = match frame.kind.as_str() {
+                    #[cfg(feature = "receive-test")]
+                    "test-owner-tx" if mode == Mode::Owner => Some(frame.kind.as_str()),
+                    "private-join" | "private-attribute" | "private-key" | "private-snapshot" if mode == Mode::Private => Some(frame.kind.as_str()),
+                    "owner-join" | "owner-arm" | "owner-mic" | "owner-snapshot" | "list-inputs" | "owner-processing" if owner_mode => Some(frame.kind.as_str()),
+                    "owner-playout" if mode == Mode::Owner => Some(frame.kind.as_str()),
+                    "private-playout" | "private-playout-stop" if mode == Mode::Private => Some(frame.kind.as_str()),
                     "join" | "leave" | "shutdown" | "subscriptions" | "output-mute" | "output-device" | "ping"
                     | "list-outputs" | "update" => Some(frame.kind.as_str()),
                     _ => None,
                 };
                 let valid_request = frame.v == VERSION && frame.epoch == epoch && frame.id != 0;
                 match result {
-                    Ok(data) => emit(output, epoch, frame.id, "response", json!({ "command": command, "data": data }))?,
-                    Err(code) => emit(output, epoch, frame.id, "error", json!({ "command": command, "code": code }))?,
+                    Ok(data) => emit(&output, epoch, frame.id, "response", json!({ "command": command, "data": data }))?,
+                    Err(code) => emit(&output, epoch, frame.id, "error", json!({ "command": command, "code": code }))?,
                 }
-                if valid_request && shutdown { break; }
+                if failed_arm {
+                    // A publication can reach the SFU after a lost response. Retire
+                    // this owner before allowing another publication attempt.
+                    emit(&output, epoch, 0, "fault", json!({ "code": "owner-reconnect" }))?;
+                    break;
+                }
+                if device_timed_out {
+                    // A driver may still be inside COM or WebRTC. Process exit
+                    // retires that thread without reusing its late result.
+                    emit(&output, epoch, 0, "fault", json!({ "code": PROBE_TIMEOUT }))?;
+                    std::process::exit(1);
+                }
+                if valid_request && (shutdown || (mode == Mode::Private && frame.kind == "leave")) { break; }
                 if successful && frame.kind == "leave" {
-                    emit(output, epoch, 0, "transport", json!({ "state": "disconnected" }))?;
+                    emit(&output, epoch, 0, "transport", json!({ "state": "disconnected" }))?;
                 }
-                if let Some(joined) = &session {
+                if let Some(joined) = &mut session {
                     match frame.kind.as_str() {
-                        "join" if successful => {
-                            emit(output, epoch, 0, "transport", joined.transport())?;
-                            emit(output, epoch, 0, "media-ready", json!({ "captureInitialized": false }))?;
-                            emit(output, epoch, 0, "device", joined.output.state())?;
+                        "owner-join" | "private-join" | "join" if successful => {
+                            if let Some(private) = &joined.private {
+                                emit(&output, epoch, 0, "private-peer", private.snapshot(&joined.room))?;
+                            }
+                            if let Some(owner) = &mut joined.owner {
+                                match owner.snapshot(&joined.room) {
+                                    Ok(snapshot) => emit(&output, epoch, 0, "owner-media", snapshot)?,
+                                    Err(code) => {
+                                        emit(&output, epoch, 0, "fault", json!({ "code": code }))?;
+                                        break;
+                                    }
+                                }
+                            }
+                            emit(&output, epoch, 0, "transport", joined.transport())?;
+                            emit(&output, epoch, 0, "media-ready", json!({ "captureInitialized": false }))?;
+                            emit(&output, epoch, 0, "device", joined.reported_device())?;
                         }
-                        "output-mute" | "output-device" | "update" if successful => {
-                            emit(output, epoch, 0, "device", joined.output.state())?;
+                        "output-mute" | "output-device" | "update" | "owner-mic" if successful => {
+                            if frame.kind == "owner-mic" {
+                                if let Some(owner) = &mut joined.owner {
+                                    match owner.snapshot(&joined.room) {
+                                        Ok(snapshot) => emit(&output, epoch, 0, "owner-media", snapshot)?,
+                                        Err(code) => {
+                                            emit(&output, epoch, 0, "fault", json!({ "code": code }))?;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            emit(&output, epoch, 0, "device", joined.reported_device())?;
                         }
                         _ => {}
                     }
@@ -453,34 +971,100 @@ async fn run(epoch: &str, output: &mut impl Write) -> io::Result<()> {
                     // Model a busy command loop after the SDK exposes a track.
                     tokio::time::sleep(Duration::from_millis(350)).await;
                 }
-                let joined = session.as_ref().unwrap();
+                let joined = session.as_mut().unwrap();
+                if let Some(private) = &mut joined.private {
+                    if !private.bound(&joined.room) {
+                        if joined.suspend_private().is_err() { std::process::exit(1); }
+                        emit(&output, epoch, 0, "fault", json!({ "code": "private-agreement" }))?;
+                        break;
+                    }
+                    if let Some((snapshot, suspend)) = event.as_ref().and_then(|e| private.peer_event(&joined.room, e)) {
+                        if suspend && joined.suspend_private().is_err() { std::process::exit(1); }
+                        emit(&output, epoch, 0, "private-peer", snapshot)?;
+                    }
+                }
+                if let Some(owner) = &mut joined.owner {
+                    if owner.retired_by(event.as_ref(), &joined.room) {
+                        if matches!(owner.silence(&joined.device), Err(PROBE_TIMEOUT)) {
+                            std::process::exit(1);
+                        }
+                        emit(&output, epoch, 0, "fault", json!({ "code": "owner-reconnect" }))?;
+                        break;
+                    }
+                    if event.as_ref().is_some_and(media_snapshot::OwnerMedia::changed) {
+                        match owner.snapshot(&joined.room) {
+                            Ok(snapshot) => emit(&output, epoch, 0, "owner-media", snapshot)?,
+                            Err(code) => {
+                                emit(&output, epoch, 0, "fault", json!({ "code": code }))?;
+                                break;
+                            }
+                        }
+                    }
+                }
                 match event {
+                    Some(RoomEvent::E2eeStateChanged { participant: Participant::Remote(_), .. })
+                        if joined.private.is_some() => {
+                            joined.reconcile();
+                            if joined.sync_private_output().is_err() { std::process::exit(1); }
+                        }
+                    Some(RoomEvent::ParticipantPermissionChanged { participant: Participant::Local(_), .. })
+                        if joined.private.is_some() => joined.reconcile(),
                     Some(RoomEvent::TrackPublished { .. } | RoomEvent::TrackUnpublished { .. }
                         | RoomEvent::TrackSubscribed { .. }
                         | RoomEvent::TrackUnsubscribed { .. } | RoomEvent::TrackMuted { .. }
                         | RoomEvent::TrackUnmuted { .. } | RoomEvent::ParticipantDisconnected(_)
                         | RoomEvent::Reconnected) => joined.reconcile(),
-                    Some(RoomEvent::ConnectionStateChanged(_)) => emit(output, epoch, 0, "transport", joined.transport())?,
+                    Some(RoomEvent::ConnectionStateChanged(_)) => emit(&output, epoch, 0, "transport", joined.transport())?,
                     Some(RoomEvent::Disconnected { .. }) | None => {
-                        emit(output, epoch, 0, "transport", json!({ "state": "disconnected" }))?;
-                        let _ = session.take().unwrap().close().await;
+                        emit(&output, epoch, 0, "transport", json!({ "state": "disconnected" }))?;
+                        if matches!(session.take().unwrap().close().await, Err(PROBE_TIMEOUT)) {
+                            emit(&output, epoch, 0, "fault", json!({ "code": PROBE_TIMEOUT }))?;
+                            std::process::exit(1);
+                        }
                     }
                     _ => {}
                 }
             }
             _ = tick.tick(), if session.is_some() => {
                 let joined = session.as_mut().unwrap();
-                match joined.output.poll_device(joined.should_render()) {
-                    Ok(true) => emit(output, epoch, 0, "device", joined.output.state())?,
-                    Ok(false) => {}
-                    Err(code) => {
-                        emit(output, epoch, 0, "device", joined.output.state())?;
-                        emit(output, epoch, 0, "fault", json!({ "code": code }))?;
+                if browser.stale() {
+                    emit(&output, epoch, 0, "fault", json!({"code":"output-not-rendering"}))?;
+                    break;
+                }
+                if joined.private.as_ref().is_some_and(|p| p.needs_suspend(&joined.room))
+                    && joined.suspend_private().is_err() { std::process::exit(1); }
+                if joined.private.is_some() {
+                    joined.reconcile();
+                    if joined.sync_private_output().is_err() { std::process::exit(1); }
+                }
+                let render = joined.should_render();
+                if let Some(owner) = &mut joined.owner {
+                    if let Err(code) = owner.poll_input(&joined.device) {
+                        emit(&output, epoch, 0, "fault", json!({ "code": code }))?;
+                        if code == PROBE_TIMEOUT { std::process::exit(1); }
                         break;
                     }
                 }
-                if let Ok(stats) = joined.stats().await {
-                    emit(output, epoch, 0, "stats", stats)?;
+                let (state, health) = joined.device.with_output(move |output| {
+                    let poll = output.poll_device(render);
+                    let state = (!matches!(poll, Ok(false))).then(|| output.state());
+                    Ok((state, poll.map(|_| output.health())))
+                }).unwrap_or_else(|code| (None, Err(code)));
+                if let Some(state) = state {
+                    joined.device_state = state;
+                    emit(&output, epoch, 0, "device", joined.reported_device())?;
+                }
+                match health {
+                    Ok(health) => {
+                        if let Ok(stats) = joined.stats(health).await {
+                            emit(&output, epoch, 0, "stats", stats)?;
+                        }
+                    }
+                    Err(code) => {
+                        emit(&output, epoch, 0, "fault", json!({ "code": code }))?;
+                        if code == PROBE_TIMEOUT { std::process::exit(1); }
+                        break;
+                    }
                 }
             }
         }
@@ -491,13 +1075,39 @@ async fn run(epoch: &str, output: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     std::panic::set_hook(Box::new(|_| eprintln!("voice: panic")));
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [epoch, parent_pid] = args.as_slice() else {
-        eprintln!("voice: invalid startup arguments");
-        std::process::exit(2);
+    if matches!(args.as_slice(), [flag] if flag == "--private-capabilities") {
+        println!(
+            "{}",
+            json!({"privateVersion":1,"privatePlayoutVersion":1,"ownerAudio":{"profile":"webrtc-apm","maxGain":2,"noiseModes":["browser","off","rnnoise"]}})
+        );
+        return;
+    }
+    if matches!(args.as_slice(), [flag] if flag == "--windows-mf-video-capabilities") {
+        println!(
+            "{}",
+            json!({ "rawVideoVersion": u32::from(hardware_h264()) })
+        );
+        return;
+    }
+    serve(args);
+}
+
+#[tokio::main]
+async fn serve(args: Vec<String>) {
+    let (epoch, parent_pid, mode, raw_requested) = match args.as_slice() {
+        [epoch, pid] => (epoch, pid, Mode::Receive, false),
+        [epoch, pid, mode] if mode == "--owner-v2" => (epoch, pid, Mode::Owner, false),
+        [epoch, pid, mode, raw] if mode == "--owner-v2" && raw == "--windows-mf-video" => {
+            (epoch, pid, Mode::Owner, true)
+        }
+        [epoch, pid, mode] if mode == "--private-v1" => (epoch, pid, Mode::Private, false),
+        _ => {
+            eprintln!("voice: invalid startup arguments");
+            std::process::exit(2);
+        }
     };
     if epoch.is_empty()
         || epoch.len() > 128
@@ -518,7 +1128,8 @@ async fn main() {
         eprintln!("voice: {code}");
         std::process::exit(2);
     }
-    if run(epoch, &mut io::stdout().lock()).await.is_err() {
+    let raw_video = raw_requested && hardware_h264();
+    if run(epoch, mode, raw_video, io::stdout()).await.is_err() {
         eprintln!("voice: pipe-write-failed");
     }
 }

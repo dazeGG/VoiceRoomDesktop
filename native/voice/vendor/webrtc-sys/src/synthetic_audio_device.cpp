@@ -15,6 +15,14 @@
  */
 
 #include "livekit/synthetic_audio_device.h"
+#if defined(VOICEROOM_RECEIVE_TEST)
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#endif
 
 const int kSampleRate = 48000;
 const int kChannels = 2;
@@ -22,10 +30,156 @@ const int kBytesPerSample = kChannels * sizeof(int16_t);
 const int kSamplesPer10Ms = kSampleRate / 100;
 
 namespace livekit_ffi {
+#if defined(VOICEROOM_RECEIVE_TEST)
+namespace {
+// Delayed replica of PCM pulled by the explicitly selected synthetic sink.
+// The actual RTC render path supplies its echo reference independently.
+struct TestEchoPath {
+  using Clock = std::chrono::steady_clock;
+  struct Observation {
+    unsigned captures = 0;
+    unsigned paired = 0;
+    unsigned underflows = 0;
+    unsigned priming = 0;
+    unsigned reprimes = 0;
+    unsigned min_delay_us = 0;
+    unsigned max_delay_us = 0;
+    uint64_t delay_sum_us = 0;
+    uint64_t device_buffer_sum_us = 0;
+    uint64_t echo_energy = 0;
+    uint64_t input_energy = 0;
+    // At most 35, 45, 55, 65 and 75 ms, then the remaining delays.
+    std::array<unsigned, 6> delay_buckets{};
+  };
+  std::mutex mutex;
+  std::array<std::array<int16_t, kSamplesPer10Ms>, 32> ring{};
+  const bool trace = std::getenv("VR_VOICE_TEST_ECHO_TIMING") != nullptr;
+  std::array<Clock::time_point, 32> rendered_at{};
+  std::array<unsigned, 32> device_buffer_us{};
+  Observation observed;
+  unsigned last_reported_render = 0;
+  unsigned next = 0;
+  unsigned cursor = 0;
+  bool primed = false;
+  void reset_capture() {
+    std::lock_guard<std::mutex> lock(mutex);
+    primed = false;
+    if (trace) {
+      observed = {};
+      last_reported_render = next;
+    }
+  }
+  void render(const int16_t* stereo, unsigned device_delay_us = 0) {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto index = next++ % ring.size();
+    auto& frame = ring[index];
+    if (trace) {
+      rendered_at[index] = Clock::now();
+      device_buffer_us[index] = device_delay_us;
+    }
+    for (size_t i = 0; i < frame.size(); ++i)
+      frame[i] = (static_cast<int>(stereo[i*2]) + stereo[i*2+1]) / 2;
+  }
+  void capture(int16_t* mixed) {
+    std::lock_guard<std::mutex> lock(mutex);
+    // Keep sample order and a nominal 50 ms delay. Indexing off the most
+    // recent pull on every capture repeats/skips a full block whenever the
+    // Windows task queues wake up in a different order.
+    constexpr unsigned kEchoBlocks = 6;
+    const bool overrun = primed && next - cursor >= ring.size();
+    if ((!primed || overrun) && next >= kEchoBlocks) {
+      cursor = next - kEchoBlocks;
+      primed = true;
+    }
+    const auto index = cursor % ring.size();
+    const auto* echo = primed && cursor != next ? &ring[index] : nullptr;
+    if (echo) ++cursor;
+    if (trace) {
+      ++observed.captures;
+      if (overrun) ++observed.reprimes;
+      if (!primed) ++observed.priming;
+      else if (!echo) ++observed.underflows;
+      else {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - rendered_at[index]).count();
+        const auto lag = static_cast<unsigned>(us);
+        if (observed.paired == 0 || lag < observed.min_delay_us) observed.min_delay_us = lag;
+        if (lag > observed.max_delay_us) observed.max_delay_us = lag;
+        ++observed.paired;
+        observed.delay_sum_us += lag;
+        observed.device_buffer_sum_us += device_buffer_us[index];
+        const unsigned bucket = lag <= 35000 ? 0 : lag <= 45000 ? 1 :
+            lag <= 55000 ? 2 : lag <= 65000 ? 3 : lag <= 75000 ? 4 : 5;
+        ++observed.delay_buckets[bucket];
+      }
+    }
+    for (size_t i = 0; i < kSamplesPer10Ms; ++i) {
+      const int sample = echo ? (*echo)[i] / 2 : 0;
+      mixed[i] = static_cast<int16_t>(mixed[i] / 3 + sample);
+      if (trace) {
+        observed.echo_energy += sample * sample;
+        observed.input_energy += mixed[i] * mixed[i];
+      }
+    }
+    if (trace && observed.captures == 50) report();
+  }
+  void report() {
+    const auto& d = observed.delay_buckets;
+    std::fprintf(stderr,
+        "voice-test echo-timing {\"rendered\":%u,\"captured\":%u,\"paired\":%u,"
+        "\"underflows\":%u,\"priming\":%u,\"reprimes\":%u,\"minDelayUs\":%u,"
+        "\"maxDelayUs\":%u,\"meanDelayUs\":%llu,\"meanDeviceBufferUs\":%llu,"
+        "\"delayBuckets\":[%u,%u,%u,%u,%u,%u],"
+        "\"echoEnergy\":%llu,\"inputEnergy\":%llu}\n",
+        next - last_reported_render, observed.captures, observed.paired,
+        observed.underflows, observed.priming, observed.reprimes,
+        observed.min_delay_us, observed.max_delay_us,
+        static_cast<unsigned long long>(observed.paired ? observed.delay_sum_us / observed.paired : 0),
+        static_cast<unsigned long long>(observed.paired ? observed.device_buffer_sum_us / observed.paired : 0),
+        d[0], d[1], d[2], d[3], d[4], d[5],
+        static_cast<unsigned long long>(observed.echo_energy),
+        static_cast<unsigned long long>(observed.input_energy));
+    observed = {};
+    last_reported_render = next;
+  }
+};
+TestEchoPath echo_path;
+}  // namespace
+#endif
 
 SyntheticAudioDevice::SyntheticAudioDevice(const webrtc::Environment& env)
     : env_(env),
       data_(kSamplesPer10Ms * kChannels) {}
+
+#if defined(VOICEROOM_RECEIVE_TEST)
+void SyntheticAudioDevice::UseTestEchoOutput() {
+  test_echo_output_ = true;
+  const char* setting = std::getenv("VR_VOICE_TEST_ECHO_RENDER_BUFFER");
+  if (setting && std::strcmp(setting, "1") == 0) {
+    test_echo_render_buffer_.resize(data_.size() * kTestRenderBufferFrames);
+  }
+}
+
+void SyntheticAudioDevice::RenderTestEchoOutput() {
+  if (test_echo_render_buffer_.empty()) {
+    echo_path.render(data_.data());
+    return;
+  }
+  // The fake endpoint plays a block two pulls after it requests PCM. Only
+  // the played block enters the independent 50 ms acoustic echo path.
+  const size_t slot = test_echo_render_count_ % kTestRenderBufferFrames;
+  auto* buffered = test_echo_render_buffer_.data() + slot * data_.size();
+  const auto pulled_at = std::chrono::steady_clock::now();
+  if (test_echo_render_count_ >= kTestRenderBufferFrames) {
+    const auto buffered_for = std::chrono::duration_cast<std::chrono::microseconds>(
+        pulled_at - test_echo_pulled_at_[slot]).count();
+    echo_path.render(buffered, static_cast<unsigned>(buffered_for));
+  }
+  std::memcpy(buffered, data_.data(), data_.size() * sizeof(int16_t));
+  test_echo_pulled_at_[slot] = pulled_at;
+  ++test_echo_render_count_;
+}
+#endif
 
 SyntheticAudioDevice::~SyntheticAudioDevice() {
   Terminate();
@@ -55,6 +209,25 @@ int32_t SyntheticAudioDevice::Init() {
       webrtc::RepeatingTaskHandle::Start(audio_queue_.get(), [this]() {
         webrtc::MutexLock lock(&mutex_);
 
+#if defined(VOICEROOM_RECEIVE_TEST)
+        if (recording_ && audio_transport_) {
+          // Four full periods of a 400 Hz square wave in each 10 ms frame.
+          int16_t tone[kSamplesPer10Ms];
+          for (int i = 0; i < kSamplesPer10Ms; ++i) {
+            if (test_noise_) {
+              noise_state_ ^= noise_state_ << 13;
+              noise_state_ ^= noise_state_ >> 17;
+              noise_state_ ^= noise_state_ << 5;
+              tone[i] = static_cast<int16_t>((noise_state_ >> 19) - 4096);
+            } else tone[i] = i % 120 < 60 ? 4000 : -4000;
+          }
+          if (test_echo_input_) echo_path.capture(tone);
+          uint32_t level = 0;
+          audio_transport_->RecordedDataIsAvailable(
+              tone, kSamplesPer10Ms, sizeof(int16_t), 1, kSampleRate,
+              0, 0, 0, false, level);
+        }
+#endif
         if (playing_) {
           int64_t elapsed_time_ms = -1;
           int64_t ntp_time_ms = -1;
@@ -66,6 +239,9 @@ int32_t SyntheticAudioDevice::Init() {
           audio_transport_->NeedMorePlayData(
               kSamplesPer10Ms, kBytesPerSample, kChannels, kSampleRate, data,
               n_samples_out, &elapsed_time_ms, &ntp_time_ms);
+#if defined(VOICEROOM_RECEIVE_TEST)
+          if (test_echo_output_) RenderTestEchoOutput();
+#endif
         }
 
         return webrtc::TimeDelta::Millis(10);
@@ -155,6 +331,9 @@ bool SyntheticAudioDevice::RecordingIsInitialized() const {
 
 int32_t SyntheticAudioDevice::StartPlayout() {
   webrtc::MutexLock lock(&mutex_);
+#if defined(VOICEROOM_RECEIVE_TEST)
+  if (!playing_) test_echo_render_count_ = 0;
+#endif
   playing_ = true;
   return 0;
 }
@@ -171,15 +350,29 @@ bool SyntheticAudioDevice::Playing() const {
 }
 
 int32_t SyntheticAudioDevice::StartRecording() {
+#if defined(VOICEROOM_RECEIVE_TEST)
+  webrtc::MutexLock lock(&mutex_);
+  if (test_echo_input_) echo_path.reset_capture();
+  recording_ = true;
+#endif
   return 0;
 }
 
 int32_t SyntheticAudioDevice::StopRecording() {
+#if defined(VOICEROOM_RECEIVE_TEST)
+  webrtc::MutexLock lock(&mutex_);
+  recording_ = false;
+#endif
   return 0;
 }
 
 bool SyntheticAudioDevice::Recording() const {
+#if defined(VOICEROOM_RECEIVE_TEST)
+  webrtc::MutexLock lock(&mutex_);
+  return recording_;
+#else
   return false;
+#endif
 }
 
 int32_t SyntheticAudioDevice::InitSpeaker() {
@@ -289,6 +482,11 @@ int32_t SyntheticAudioDevice::StereoRecording(bool* enabled) const {
 }
 
 int32_t SyntheticAudioDevice::PlayoutDelay(uint16_t* delayMS) const {
+  if (!delayMS) return -1;
+  *delayMS = 0;
+#if defined(VOICEROOM_RECEIVE_TEST)
+  if (!test_echo_render_buffer_.empty()) *delayMS = kTestRenderBufferFrames * 10;
+#endif
   return 0;
 }
 

@@ -48,6 +48,37 @@ function createElectronMock() {
   };
 }
 
+test('a new renderer cannot acquire the microphone while the previous native owner is draining', async (t) => {
+  const electron = createElectronMock();
+  let check, request;
+  const session = electron.session.defaultSession;
+  session.setPermissionCheckHandler = fn => { check = fn; };
+  session.setPermissionRequestHandler = fn => { request = fn; };
+  const load = Module._load;
+  t.mock.method(Module, '_load', function(name, ...args) {
+    return name === 'electron' ? electron : load.call(this, name, ...args);
+  });
+  const modulePath = require.resolve('../electron/app/bootstrap');
+  delete require.cache[modulePath];
+  t.after(() => { delete require.cache[modulePath]; });
+  let exited = false;
+  require(modulePath).createAppBootstrap({
+    allowedSessionPermissions: new Set(['media']), log: { warn() {} },
+    isPermissionContextTrusted: () => true, canBrowserCapture: () => exited, grantMacMediaPermission: async () => true
+  }).configurePermissions();
+  const origin = 'https://voiceroom.ru';
+  const acquire = mediaTypes => new Promise(resolve => request({}, 'media', resolve, { mediaTypes }));
+  assert.equal(check({}, 'media', origin, { mediaType: 'audio' }), false);
+  assert.equal(check({}, 'media', origin, {}), false);
+  assert.equal(check({}, 'media', origin, { mediaType: 'video' }), true);
+  assert.equal(await acquire(['audio', 'video']), false);
+  assert.equal(await acquire([]), false);
+  assert.equal(await acquire(['video']), true);
+  exited = true;
+  assert.equal(check({}, 'media', origin, { mediaType: 'audio' }), true);
+  assert.equal(await acquire(['audio']), true);
+});
+
 test('main process module load tolerates an invalid startup app URL', () => {
   const mainPath = path.join(__dirname, '..', 'electron', 'main.js');
   const originalVoiceRoomUrl = process.env.VOICE_ROOM_URL;
@@ -77,6 +108,10 @@ test('main process module load tolerates an invalid startup app URL', () => {
 
 const voiceStartupCases = [
   { name: 'packaged release', isPackaged: true, channel: 'release', platform: 'win32', arch: 'x64', enabled: true },
+  { name: 'packaged opt-in beta', isPackaged: true, channel: 'release', platform: 'win32', arch: 'x64', enabled: true,
+    nativeVoice: { owner: true, rawVideo: true, privateCall: true, privateMedia: true } },
+  { name: 'packaged opt-in beta with local owner override', isPackaged: true, channel: 'release', platform: 'win32',
+    arch: 'x64', enabled: true, nativeVoice: { owner: true, rawVideo: true }, ownerOverride: '0' },
   { name: 'packaged release ignores overrides', isPackaged: true, channel: 'release', platform: 'win32', arch: 'x64', enabled: true, ignoreOverride: true },
   { name: 'packaged development', isPackaged: true, channel: 'dev', platform: 'win32', arch: 'x64', enabled: true, override: true },
   { name: 'checkout', platform: 'win32', arch: 'x64', enabled: true },
@@ -86,7 +121,8 @@ const voiceStartupCases = [
   { name: 'Windows ARM64', platform: 'win32', arch: 'arm64' }
 ];
 
-for (const { name, isPackaged = false, channel, platform, arch, enabled, override, ignoreOverride, flag } of voiceStartupCases) {
+for (const { name, isPackaged = false, channel, platform, arch, enabled, override, ignoreOverride, flag,
+  nativeVoice, ownerOverride } of voiceStartupCases) {
   test(`main process native voice startup policy for ${name}`, async (t) => {
     const mainPath = require.resolve('../electron/main');
     const originalLoad = Module._load;
@@ -101,6 +137,10 @@ for (const { name, isPackaged = false, channel, platform, arch, enabled, overrid
     const env = {
       VOICE_ROOM_URL: isPackaged ? undefined : appUrl,
       VOICE_ROOM_NATIVE_VOICE: flag,
+      VOICE_ROOM_NATIVE_OWNER_V2: ownerOverride,
+      VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO: undefined,
+      VOICE_ROOM_NATIVE_PRIVATE_V1: undefined,
+      VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1: undefined,
       VOICE_ROOM_NATIVE_VOICE_ORIGINS: override || ignoreOverride ? extraOrigin : undefined
     };
     for (const [key, value] of Object.entries(env)) {
@@ -122,7 +162,7 @@ for (const { name, isPackaged = false, channel, platform, arch, enabled, overrid
     let helperLookups = 0;
     t.mock.method(fs, 'readFileSync', (file, ...args) => {
       if (typeof file === 'string' && file.endsWith('runtime-config.json')) {
-        return JSON.stringify({ voiceRoomUrl: isPackaged ? appUrl : 'https://runtime-config.test' });
+        return JSON.stringify({ voiceRoomUrl: isPackaged ? appUrl : 'https://runtime-config.test', nativeVoice });
       }
       if (typeof file === 'string' && file.endsWith('build-profile.json')) {
         return JSON.stringify({ channel });
@@ -144,9 +184,19 @@ for (const { name, isPackaged = false, channel, platform, arch, enabled, overrid
       const result = originalLoad.call(this, request, parent, isMain);
       if (parent?.filename !== mainPath) return result;
       if (request === './native/voice') supervisorLoads += 1;
+      if (request === './native/voice-private-media-host') return { ...result, privateMediaAssetsAvailable: () => true };
       if (request === './native/voice-ipc') return {
         createNativeVoiceIpc(options) {
-          bridge = result.createNativeVoiceIpc(options);
+          const ownerEnabled = !!nativeVoice?.owner && ownerOverride !== '0';
+          assert.equal(options.enableOwnerV2, ownerEnabled);
+          assert.equal(options.enableRawVideo, ownerEnabled && !!nativeVoice?.rawVideo);
+          assert.equal(options.enablePrivateV1, !!nativeVoice?.privateCall);
+          assert.equal(!!options.privateMedia, !!(nativeVoice?.privateCall && nativeVoice?.privateMedia));
+          bridge = result.createNativeVoiceIpc({
+            ...options,
+            probeRawVideo: () => true,
+            probePrivateVoice: () => ({ privateVersion: 1, privatePlayoutVersion: 1 })
+          });
           return bridge;
         }
       };
@@ -165,7 +215,10 @@ for (const { name, isPackaged = false, channel, platform, arch, enabled, overrid
 
     require(mainPath);
     assert.equal(bootstrap.appUrl, appUrl);
-    assert.deepEqual(bootstrap.mainWindowArguments, enabled ? [`--voice-room-native-voice-origin=${origin}`] : []);
+    assert.deepEqual(bootstrap.mainWindowArguments, enabled ? [
+      `--voice-room-native-voice-origin=${origin}`,
+      ...(nativeVoice?.privateCall || (nativeVoice?.owner && ownerOverride !== '0') ? ['--voice-room-defer-mic-warmup'] : [])
+    ] : []);
     assert.equal(Boolean(bridge), Boolean(enabled));
     assert.equal(supervisorLoads, 0);
     assert.equal(helperLookups, 0);
@@ -185,7 +238,10 @@ for (const { name, isPackaged = false, channel, platform, arch, enabled, overrid
     const invoke = (name, ...args) => handlers.get(`desktop-native-voice:${name}`)(ipcEvent, ...args);
     electronMock.ipcMain.emit('desktop-native-voice:expose', ipcEvent);
     assert.equal(ipcEvent.returnValue, true);
-    assert.equal(invoke('get-capability').available, true);
+    const capability = await invoke('get-capability');
+    assert.equal(capability.available, true);
+    assert.equal(capability.rawVideoVersion, nativeVoice?.rawVideo && ownerOverride !== '0' ? 1 : undefined);
+    assert.equal(capability.privateMediaVersion, nativeVoice?.privateCall && nativeVoice?.privateMedia ? 2 : undefined);
     assert.equal(supervisorLoads, 0);
     assert.equal(helperLookups, 0);
 

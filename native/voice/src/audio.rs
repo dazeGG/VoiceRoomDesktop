@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 extern "C" {
     fn voice_active_audio_sessions(capture: bool) -> i32;
     fn voice_render_endpoint_sessions(id: *const u16) -> i32;
-    fn voice_list_outputs(
+    fn voice_list_endpoints(
+        capture: bool,
         context: *mut c_void,
         append: extern "C" fn(*mut c_void, *const c_char, *const c_char, bool),
     ) -> bool;
@@ -30,9 +31,21 @@ struct Endpoint {
     is_default: bool,
 }
 
-fn endpoints() -> Result<Vec<Endpoint>, &'static str> {
+fn endpoints(capture: bool) -> Result<Vec<Endpoint>, &'static str> {
+    #[cfg(feature = "receive-test")]
+    if capture && std::env::var_os("VR_VOICE_TEST_VIRTUAL_OUTPUTS").is_some() {
+        let path = std::env::var_os("VR_VOICE_TEST_INPUTS").ok_or("device-unavailable")?;
+        let snapshot = std::fs::read(path).map_err(|_| "device-unavailable")?;
+        return serde_json::from_slice(&snapshot).map_err(|_| "device-unavailable");
+    }
     #[cfg(feature = "receive-test")]
     if let Some(path) = std::env::var_os("VR_VOICE_TEST_ENDPOINTS") {
+        // This deliberately stalled fixture exercises a driver call that never
+        // returns before the supervisor retires the helper.
+        if std::path::Path::new(&path).with_extension("hang").exists() {
+            let _ = std::fs::write(std::path::Path::new(&path).with_extension("blocked"), []);
+            std::thread::sleep(Duration::from_secs(30));
+        }
         let snapshot = std::fs::read(path).map_err(|_| "device-unavailable")?;
         return serde_json::from_slice(&snapshot).map_err(|_| "device-unavailable");
     }
@@ -59,7 +72,7 @@ fn endpoints() -> Result<Vec<Endpoint>, &'static str> {
         }
 
         let mut outputs = Vec::<Endpoint>::new();
-        if unsafe { voice_list_outputs((&raw mut outputs).cast(), append) } {
+        if unsafe { voice_list_endpoints(capture, (&raw mut outputs).cast(), append) } {
             return Ok(outputs);
         }
     }
@@ -67,7 +80,24 @@ fn endpoints() -> Result<Vec<Endpoint>, &'static str> {
 }
 
 pub fn list_outputs() -> Result<Value, &'static str> {
-    Ok(json!({ "outputs": endpoints()? }))
+    Ok(json!({ "outputs": endpoints(false)? }))
+}
+
+pub fn list_inputs() -> Result<Value, &'static str> {
+    Ok(json!({ "inputs": endpoints(true)? }))
+}
+
+pub fn input_endpoint(selected: Option<&str>) -> Result<String, &'static str> {
+    endpoints(true)
+        .map_err(|_| "input-unavailable")?
+        .into_iter()
+        .find(|endpoint| {
+            selected.map_or(endpoint.is_default, |id| {
+                endpoint.id.eq_ignore_ascii_case(id)
+            })
+        })
+        .map(|endpoint| endpoint.id)
+        .ok_or("input-unavailable")
 }
 
 pub fn active_sessions(capture: bool) -> Option<i32> {
@@ -86,6 +116,15 @@ pub fn active_sessions(capture: bool) -> Option<i32> {
 // Leave a working fallback undisturbed between retries of a listed but unusable endpoint.
 const RESTORE_RETRY: Duration = Duration::from_secs(5);
 const OUTPUT_RECOVERY: Duration = Duration::from_secs(30);
+
+fn missing_output_since(
+    previous: Option<Instant>,
+    muted: bool,
+    route: &Route,
+    now: Instant,
+) -> Option<Instant> {
+    (!muted && route.effective.is_none()).then(|| previous.unwrap_or(now))
+}
 
 #[derive(Default, PartialEq, Eq)]
 struct Route {
@@ -157,7 +196,43 @@ fn healthy(id: &str, expect_render: bool) -> bool {
     sessions >= i32::from(expect_render)
 }
 
+#[derive(Default)]
+struct RenderProgress {
+    pulls: u64,
+    generation: u64,
+    last_progress: Option<Instant>,
+}
+
+impl RenderProgress {
+    fn observe(&mut self, pulls: u64, age: Duration, now: Instant) {
+        if pulls > self.pulls {
+            self.last_progress = Some(now.checked_sub(age).unwrap_or(now));
+        } else if self.last_progress.is_none() {
+            self.last_progress = Some(now);
+        }
+        self.pulls = pulls;
+    }
+
+    fn reopened(&mut self) {
+        // Each installed ReceiveTransport starts at zero. Opening one does not
+        // prove a completed pull or extend the ongoing recovery deadline.
+        self.generation += 1;
+        self.pulls = 0;
+    }
+
+    fn disarm(&mut self) {
+        self.last_progress = None;
+    }
+
+    fn stalled(&self, now: Instant) -> bool {
+        self.last_progress
+            .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(2))
+    }
+}
+
 pub struct Output {
+    browser_playout: bool,
+    progress: RenderProgress,
     platform: PlatformAudio,
     selected: Option<String>,
     route: Route,
@@ -178,6 +253,8 @@ impl Output {
             .set_adm_recording_enabled(false);
         set_playout(false);
         let mut output = Self {
+            browser_playout: false,
+            progress: RenderProgress::default(),
             platform,
             selected: device,
             route: Route::default(),
@@ -199,6 +276,12 @@ impl Output {
 
     pub fn poll_device(&mut self, expect_render: bool) -> Result<bool, &'static str> {
         let changed = self.refresh(expect_render);
+        if self.browser_playout && !self.muted && self.platform_id.is_none() {
+            return Err(OUTPUT_NOT_RENDERING);
+        }
+        if self.platform_id.is_some() && self.progress.stalled(Instant::now()) {
+            return Err(OUTPUT_NOT_RENDERING);
+        }
         if self
             .missing_since
             .is_some_and(|since| since.elapsed() >= OUTPUT_RECOVERY)
@@ -210,7 +293,21 @@ impl Output {
 
     fn refresh(&mut self, expect_render: bool) -> bool {
         let now = Instant::now();
-        let outputs = endpoints().unwrap_or_default();
+        if expect_render && !self.muted && self.platform_id.is_some() {
+            // Read the active transport before a health probe can replace it.
+            let mut age_ms = -1;
+            let pulls = LkRuntime::instance()
+                .pc_factory()
+                .receive_output_pulls(&mut age_ms);
+            self.progress.observe(
+                pulls,
+                Duration::from_millis(age_ms.max(0) as u64),
+                Instant::now(),
+            );
+        } else {
+            self.progress.disarm();
+        }
+        let outputs = endpoints(false).unwrap_or_default();
         let listed = |id: &str| {
             outputs
                 .iter()
@@ -224,9 +321,14 @@ impl Output {
             && self.retry_explicit_after.is_some_and(|retry| now < retry);
         let selected = self.selected.as_deref();
         let mut route = Route::activate(selected, &outputs, skip_explicit, |id| {
-            self.muted
-                || current == Some(id)
-                || LkRuntime::instance().pc_factory().switch_receive_output(id)
+            if self.muted || current == Some(id) {
+                return true;
+            }
+            let opened = LkRuntime::instance().pc_factory().switch_receive_output(id);
+            if opened {
+                self.progress.reopened();
+            }
+            opened
         });
         // A communications-default change may be reported before the new device
         // is usable. Keep the currently working endpoint during that transition.
@@ -253,10 +355,8 @@ impl Output {
         };
         if route.effective.is_none() {
             set_playout(false);
-            self.missing_since.get_or_insert(now);
-        } else {
-            self.missing_since = None;
         }
+        self.missing_since = missing_output_since(self.missing_since, self.muted, &route, now);
         let changed = self.route != route;
         self.route = route;
         self.outputs = outputs;
@@ -264,6 +364,8 @@ impl Output {
     }
 
     pub fn mute(&mut self) {
+        self.missing_since = None;
+        self.progress.disarm();
         set_playout(false);
         self.muted = true;
         self.platform_id = None;
@@ -273,6 +375,60 @@ impl Output {
         self.muted = false;
         self.retry_explicit_after = None;
         self.refresh(expect_render);
+    }
+
+    pub fn health(&self) -> Value {
+        let mut last_pull_age_ms = -1;
+        let capture_sessions = active_sessions(true);
+        let render_sessions = active_sessions(false);
+        let pulls = self.platform_id.as_ref().map(|_| {
+            LkRuntime::instance()
+                .pc_factory()
+                .receive_output_pulls(&mut last_pull_age_ms)
+        });
+        json!({
+            "captureSessions": capture_sessions,
+            "renderSessions": render_sessions,
+            "renderGeneration": self.progress.generation,
+            "renderPulls": pulls,
+            "lastRenderPullAgeMs": u64::try_from(last_pull_age_ms).ok()
+        })
+    }
+
+    // A companion can be the only audible source. No remote microphone is
+    // required to start the ADM clock. Qualify an actual completed platform
+    // pull before allowing Chromium to relinquish its speaker.
+    pub fn qualify_browser_playout(&mut self) -> Result<(), &'static str> {
+        self.browser_playout = true;
+        if self.muted {
+            return Ok(());
+        }
+        let runtime = LkRuntime::instance();
+        let factory = runtime.pc_factory();
+        let mut age = -1;
+        let initial = factory.receive_output_pulls(&mut age);
+        if self.platform_id.is_none() {
+            return Err(OUTPUT_NOT_RENDERING);
+        }
+        if initial > 0 && (0..=50).contains(&age) {
+            return Ok(());
+        }
+        if !factory.playout_is_initialized() && !factory.init_playout() || !factory.start_playout()
+        {
+            return Err(OUTPUT_NOT_RENDERING);
+        }
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < deadline {
+            if factory.receive_output_pulls(&mut age) > initial {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(OUTPUT_NOT_RENDERING)
+    }
+
+    pub fn end_browser_playout(&mut self) {
+        self.browser_playout = false;
     }
 
     pub fn state(&self) -> Value {
@@ -292,6 +448,57 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_output_while_deafened_does_not_consume_recovery_time() {
+        let start = Instant::now();
+        let route = Route::default();
+        let before_deafen = missing_output_since(None, false, &route, start);
+        let muted = missing_output_since(before_deafen, true, &route, start);
+        let unmute = start + OUTPUT_RECOVERY + Duration::from_secs(5);
+        assert!(missing_output_since(muted, true, &route, unmute).is_none());
+        assert_eq!(
+            missing_output_since(muted, false, &route, unmute),
+            Some(unmute)
+        );
+    }
+
+    #[test]
+    fn repeated_successful_reopens_without_playout_expire() {
+        let start = Instant::now();
+        let mut progress = RenderProgress::default();
+        progress.observe(15, Duration::ZERO, start);
+        for second in 1..=2 {
+            progress.reopened();
+            let now = start + Duration::from_secs(second);
+            progress.observe(0, Duration::ZERO, now);
+            assert_eq!(progress.stalled(now), second == 2);
+        }
+    }
+
+    #[test]
+    fn a_completed_pull_keeps_its_callback_time_across_slow_observation() {
+        let start = Instant::now();
+        let mut progress = RenderProgress::default();
+        progress.observe(1, Duration::from_secs(2), start + Duration::from_secs(2));
+        assert!(progress.stalled(start + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn new_generation_completed_pulls_extend_playout_deadline() {
+        let start = Instant::now();
+        let mut progress = RenderProgress::default();
+        progress.observe(100, Duration::ZERO, start);
+        for second in 1..=5 {
+            progress.reopened();
+            let now = start + Duration::from_secs(second);
+            // Equal counts in separate generations each represent new pulls.
+            progress.observe(1, Duration::ZERO, now);
+            assert!(!progress.stalled(now));
+        }
+        progress.observe(1, Duration::ZERO, start + Duration::from_secs(7));
+        assert!(progress.stalled(start + Duration::from_secs(7)));
+    }
 
     fn endpoint(id: &str, is_default: bool) -> Endpoint {
         Endpoint {

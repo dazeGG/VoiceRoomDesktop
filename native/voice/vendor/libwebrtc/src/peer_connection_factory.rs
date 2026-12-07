@@ -275,6 +275,10 @@ pub mod native {
         // When disabled (default), playout uses synthetic mode - remote audio is
         // delivered via FFI callbacks. When enabled, plays through platform speakers.
         fn set_adm_playout_enabled(&self, enabled: bool);
+        fn receive_output_pulls(&self, last_pull_age_ms: &mut i64) -> u64;
+        fn set_owner_processing(&self, gain: f32, threshold: f32, mode: i32);
+        fn owner_input_healthy(&self) -> bool;
+        fn set_owner_input(&self, enabled: bool, guid: &str) -> bool;
         fn switch_receive_output(&self, guid: &str) -> bool;
         fn adm_playout_enabled(&self) -> bool;
 
@@ -406,6 +410,18 @@ pub mod native {
             self.handle.adm_recording_enabled()
         }
 
+        fn receive_output_pulls(&self, last_pull_age_ms: &mut i64) -> u64 {
+            self.handle.receive_output_pulls(last_pull_age_ms)
+        }
+        fn set_owner_processing(&self, gain: f32, threshold: f32, mode: i32) {
+            self.handle.set_owner_processing(gain, threshold, mode)
+        }
+        fn owner_input_healthy(&self) -> bool {
+            self.handle.owner_input_healthy()
+        }
+        fn set_owner_input(&self, enabled: bool, guid: &str) -> bool {
+            self.handle.set_owner_input(enabled, guid)
+        }
         fn switch_receive_output(&self, guid: &str) -> bool {
             self.handle.switch_receive_output(guid)
         }

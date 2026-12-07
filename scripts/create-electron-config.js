@@ -44,7 +44,13 @@ function readVoiceRoomUrl() {
 
 function writeRuntimeConfig() {
   const voiceRoomUrl = readVoiceRoomUrl();
-  fs.writeFileSync(`${outputPath}.tmp`, `${JSON.stringify({ voiceRoomUrl }, null, 2)}\n`);
+  const nativeVoice = {
+    owner: process.env.VOICE_ROOM_NATIVE_OWNER_V2 === '1',
+    rawVideo: process.env.VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO === '1',
+    privateCall: process.env.VOICE_ROOM_NATIVE_PRIVATE_V1 === '1',
+    privateMedia: process.env.VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1 === '1'
+  };
+  fs.writeFileSync(`${outputPath}.tmp`, `${JSON.stringify({ voiceRoomUrl, nativeVoice }, null, 2)}\n`);
   fs.renameSync(`${outputPath}.tmp`, outputPath);
 }
 

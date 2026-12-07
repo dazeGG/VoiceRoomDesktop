@@ -199,6 +199,10 @@ impl FrameCryptor {
         self.sys_handle.enabled()
     }
 
+    pub fn configure_private_receiver(&self, slot: i32, generation: u64) -> bool {
+        self.sys_handle.configure_private_receiver(slot, generation)
+    }
+
     pub fn set_key_index(self: &FrameCryptor, index: i32) {
         self.sys_handle.set_key_index(index);
     }

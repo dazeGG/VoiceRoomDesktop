@@ -72,6 +72,7 @@ fn main() {
         "src/media_stream_track.cpp",
         "src/audio_track.cpp",
         "src/receive_gain.cpp",
+        "src/owner_processing.cpp",
         "src/video_track.cpp",
         "src/data_channel.cpp",
         "src/jsep.cpp",
@@ -136,6 +137,22 @@ fn main() {
         builder.define(key.as_str(), value);
     }
 
+    if target_os == "windows" {
+        // Use the identical source/model release shipped by the web call engine.
+        let source = Path::new("../../.webrtc/rnnoise-v0.2/source");
+        let mut rnnoise = cc::Build::new();
+        rnnoise.flag("/std:c11").define("_USE_MATH_DEFINES", None).warnings(false)
+            .include(source.join("include")).include(source.join("src")).include("../../windows");
+        for name in ["denoise", "rnn", "pitch", "kiss_fft", "celt_lpc", "nnet",
+            "nnet_default", "parse_lpcnet_weights", "rnnoise_tables", "rnnoise_data"] {
+            let file = source.join("src").join(format!("{name}.c"));
+            println!("cargo:rerun-if-changed={}", file.display());
+            rnnoise.file(file);
+        }
+        rnnoise.compile("voiceroom-rnnoise");
+        builder.include(source.join("include"));
+    }
+
     // Link webrtc library
     println!("cargo:rustc-link-lib=static=webrtc");
     match target_os.as_str() {
@@ -155,6 +172,24 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=dxgi");
             println!("cargo:rustc-link-lib=dylib=dwmapi");
             println!("cargo:rustc-link-lib=dylib=shcore");
+
+            // Media Foundation hardware H264 (Intel QuickSync, AMD VCN,
+            // NVIDIA NVENC via the driver-registered MFT). mfplat.dll is
+            // loaded dynamically at runtime so Windows N editions without
+            // the Media Feature Pack still load and fall back to software;
+            // only static GUID libraries are linked here.
+            if cfg!(feature = "windows-mf-video") {
+                println!("cargo:rerun-if-changed=src/mf");
+                println!("cargo:rustc-link-lib=dylib=mfuuid");
+                println!("cargo:rustc-link-lib=dylib=dxguid");
+                builder
+                    .file("src/mf/mf_common.cpp")
+                    .file("src/mf/mf_encoder_factory.cpp")
+                    .file("src/mf/mf_decoder_factory.cpp")
+                    .file("src/mf/h264_encoder_impl.cpp")
+                    .file("src/mf/h264_decoder_impl.cpp")
+                    .flag("/DUSE_MF_VIDEO_CODEC=1");
+            }
 
             //let path = env::current_dir().unwrap();
             //println!("cargo:rustc-link-search=native={}/vaapi-windows/x64/lib", path.display());

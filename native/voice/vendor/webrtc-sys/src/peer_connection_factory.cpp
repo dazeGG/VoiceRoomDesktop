@@ -16,6 +16,10 @@
 
 #include "livekit/peer_connection_factory.h"
 
+#include <atomic>
+#if defined(VOICEROOM_RECEIVE_TEST)
+#include <cstdlib>
+#endif
 #include <memory>
 #include <utility>
 #include <vector>
@@ -47,6 +51,14 @@
 #include "rtc_base/thread.h"
 #include "webrtc-sys/src/peer_connection.rs.h"
 #include "webrtc-sys/src/peer_connection_factory.rs.h"
+
+namespace {
+std::atomic<bool> voice_owner_process{false};
+}
+
+extern "C" void voice_enable_owner_processing() {
+  voice_owner_process.store(true, std::memory_order_release);
+}
 
 namespace livekit_ffi {
 namespace {
@@ -196,7 +208,16 @@ PeerConnectionFactory::PeerConnectionFactory(
       std::move(std::make_unique<livekit_ffi::VideoDecoderFactory>());
   dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
-  dependencies.audio_processing_builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
+  auto processing = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
+  if (voice_owner_process.load(std::memory_order_acquire)) {
+    adm_proxy_->owner_processing->software_dsp = true;
+    webrtc::AudioProcessing::Config config;
+    config.pipeline.maximum_internal_processing_rate = 48000;
+    config.pipeline.multi_channel_capture = false;
+    processing->SetConfig(config);
+    processing->SetCapturePostProcessing(CreateOwnerPostProcessing(adm_proxy_->owner_processing));
+  }
+  dependencies.audio_processing_builder = std::move(processing);
 
   webrtc::EnableMedia(dependencies);
   peer_factory_ =
@@ -252,8 +273,12 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
   // Create an audio source that uses the ADM for capture
   webrtc::AudioOptions audio_options;
   audio_options.echo_cancellation = true;
+#if defined(VOICEROOM_RECEIVE_TEST)
+  if (std::getenv("VR_VOICE_TEST_VIRTUAL_OUTPUTS") && std::getenv("VR_VOICE_TEST_AEC_DISABLED"))
+    audio_options.echo_cancellation = false;
+#endif
   audio_options.auto_gain_control = true;
-  audio_options.noise_suppression = true;
+  audio_options.noise_suppression = adm_proxy_->owner_processing->noise_mode.load() == 0;
 
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
       peer_factory_->CreateAudioSource(audio_options);
@@ -263,9 +288,11 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
     return nullptr;
   }
 
-  return std::static_pointer_cast<AudioTrack>(
+  auto track = std::static_pointer_cast<AudioTrack>(
       rtc_runtime_->get_or_create_media_stream_track(
           peer_factory_->CreateAudioTrack(label.c_str(), audio_source.get())));
+  track->voice_owner_microphone = voice_owner_process.load(std::memory_order_acquire);
+  return track;
 }
 
 RtpCapabilities PeerConnectionFactory::rtp_sender_capabilities(

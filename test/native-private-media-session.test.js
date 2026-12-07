@@ -4,12 +4,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createPrivateMediaSession } = require('../electron/native/voice-private-media');
 
-function fixture({ revoke, close } = {}) {
+function fixture({ revoke, close, enable } = {}) {
   const localPeer = 'c-' + '1'.repeat(32), peer = 'c-' + '2'.repeat(32);
   const localAlias = suffix => localPeer + '#media.' + suffix.repeat(32);
   const peerAlias = peer + '#media.' + '3'.repeat(32);
   const binding = { callId:'call', generation:'generation', localPeer, peer, room:'sealed-room' };
-  const events = [], losses = [];
+  const events = [], losses = [], outputs = [];
   let identifier = 'a';
   let receipt;
   const admission = {
@@ -36,13 +36,36 @@ function fixture({ revoke, close } = {}) {
           return receipt || { identity:grant.identity, room:grant.room };
         },
         async install() { events.push('install'); },
-        async enable({sources}) { events.push('publish'); return {sources}; },
+        async enable({sources}) { events.push('publish'); await enable?.(); return {sources}; },
+        async setOutput(settings) { outputs.push(settings); },
         async close() { events.push('close'); return close ? close() : true; }
       };
     }
   });
-  return { session, binding, events, losses, localAlias, peerAlias, switchAlias(){identifier='b';}, overrideReceipt(value){receipt=value;} };
+  return { session, binding, events, losses, outputs, localAlias, peerAlias, switchAlias(){identifier='b';}, overrideReceipt(value){receipt=value;} };
 }
+
+test('screen output preferences survive opening and replacing the encrypted media host', async (t) => {
+  const enabled = Promise.withResolvers();
+  const enteredEnable = Promise.withResolvers();
+  const f = fixture({ enable: () => { enteredEnable.resolve(); return enabled.promise; } });
+  t.after(() => f.session.stop());
+  await f.session.setOutput({ screen: true, gain: 0.3 });
+  const opening = f.session.open({ sources: [] });
+  await enteredEnable.promise;
+  const latest = { screen: true, gain: 0.5 };
+  await f.session.setOutput(latest);
+  assert.deepEqual(f.outputs, []);
+  enabled.resolve();
+  await opening;
+  assert.deepEqual(f.outputs, [latest]);
+  const hidden = { screen: false, gain: 0 };
+  await f.session.setOutput(hidden);
+  await f.session.stop();
+  f.switchAlias();
+  await f.session.open({ sources: ['camera'] });
+  assert.deepEqual(f.outputs, [latest, hidden, hidden]);
+});
 
 test('encrypted child installs both scoped keys before activation, never reuses identity and ignores its retired callbacks', async t => {
   const f = fixture();

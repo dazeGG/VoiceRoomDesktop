@@ -236,6 +236,9 @@ function createPrivateMediaSession({ binding, agreement, admission, createHost, 
           sameSources(enabled.sources, sources.filter(source => source !== 'screen_share_audio')))) {
         throw new Error('private-media-source');
       }
+      entry.opened = true;
+      await entry.host.setOutput(outputState);
+      assertCurrent(entry);
       return { ok: true, sources: enabled.sources, ...(screenProfileId && { screenProfileId }) };
     } catch (error) {
       if (current === entry) await stop();

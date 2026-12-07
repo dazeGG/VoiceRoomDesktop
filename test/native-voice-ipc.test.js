@@ -276,6 +276,7 @@ test('an earlier private host blocks capture until local closure and remote fail
         async open({ identity, room }) { return { identity, room }; },
         async install() {},
         async enable({ sources }) { return { sources }; },
+        async setOutput() {},
         async close() { return hostClosed; }
       };
     }

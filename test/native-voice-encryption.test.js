@@ -58,16 +58,19 @@ test('one native participant forwards Chromium video alongside an encrypted micr
   const room = 'native-encryption-' + randomUUID();
   const keys = [Array.from(randomBytes(32)), Array.from(randomBytes(32))];
   const browser = await chromium.launch({ executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
-    args: [LOOPBACK_ICE_ARG, '--use-fake-device-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+    args: [LOOPBACK_ICE_ARG, '--disable-audio-input', '--disable-audio-output', '--mute-audio',
+      '--autoplay-policy=no-user-gesture-required'] });
   t.after(() => browser.close());
   async function observer(identity, inspectFrames) {
     const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
     await page.goto('http://127.0.0.1:' + site.address().port);
     await page.evaluate(connectObserver, { url, token: jwt(room, identity, false),
       keys: inspectFrames ? keys : [keys[0]], inspectFrames });
     return page;
   }
   const [wire, listener, stale] = await Promise.all([observer('wire', true), observer('listener', false), observer('stale', false)]);
+  t.diagnostic('Chromium observers connected.');
   const sender = path.resolve(__dirname, '../native/voice', process.env.CARGO_TARGET_DIR || 'target',
     'x86_64-pc-windows-msvc/release/examples/smoke_sender.exe');
   const proc = childProcess(t, sender, [url, '8000', '--encrypted'], ['pipe', 'pipe', 'inherit']);
@@ -80,6 +83,7 @@ test('one native participant forwards Chromium video alongside an encrypted micr
   assert.match(await request(jwt(room, 'sender', true) + '\n' + JSON.stringify(keys[0])), /^TR_/);
   await Promise.all([listener, stale].map(page => page.waitForFunction(() => window.tone?.() > 0.9)));
   await wire.waitForFunction(() => window.observations.counts[0] >= 15);
+  t.diagnostic('Initial encrypted microphone decoded.');
   // WebCodecs holds the test encoder. Only a compressed VP8 frame crosses
   // into Rust. Check the decoded pixels and the concurrent microphone.
   for (const [kind, expectedSource, channel] of [['camera', 'camera', 0], ['screen', 'screen_share', 1]]) {
@@ -94,7 +98,8 @@ test('one native participant forwards Chromium video alongside an encrypted micr
         chunk.copyTo(bytes);
         payload = Array.from(bytes);
       }, error(error) { throw error; } });
-      encoder.configure({ codec: 'vp8', width: 64, height: 48, framerate: 10, bitrate: 120000 });
+      encoder.configure({ codec: 'vp8', width: 64, height: 48, framerate: 10, bitrate: 120000,
+        hardwareAcceleration: 'prefer-software' });
       const frame = new VideoFrame(canvas, { timestamp: 0 });
       encoder.encode(frame, { keyFrame: true });
       frame.close();
@@ -102,6 +107,7 @@ test('one native participant forwards Chromium video alongside an encrypted micr
       encoder.close();
       return payload;
     }, channel);
+    t.diagnostic('Encoded synthetic VP8 ' + kind + ' frame.');
     assert.match(await request('video ' + JSON.stringify([kind, keyframe])), /^TR_/);
     await listener.waitForFunction(({ expectedSource, channel }) => {
       const video = window.videoPixel?.();

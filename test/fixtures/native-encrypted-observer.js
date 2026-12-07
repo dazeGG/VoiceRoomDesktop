@@ -90,7 +90,7 @@ async function connectObserver({ url, token, keys, inspectFrames, onlyPeer }) {
       void element.play();
       return;
     }
-    const context = window.audioContext ??= new AudioContext({ sampleRate: 48000 });
+    const context = window.audioContext ??= new AudioContext({ sampleRate: 48000, sinkId: { type: 'none' } });
     const source = context.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
     const analyser = context.createAnalyser();
     analyser.fftSize = 4096;

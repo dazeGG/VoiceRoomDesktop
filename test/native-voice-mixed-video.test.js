@@ -129,9 +129,11 @@ test('regular V2 owner publishes video under per-source SFU grants', {
   await once(site, 'listening');
   t.after(() => { site.closeAllConnections(); site.close(); });
   const browser = await fromWeb('playwright').chromium.launch({ executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
-    args: [LOOPBACK_ICE_ARG, '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+    args: [LOOPBACK_ICE_ARG, '--disable-audio-input', '--disable-audio-output', '--mute-audio',
+      '--autoplay-policy=no-user-gesture-required'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
   await page.goto('http://127.0.0.1:' + site.address().port);
   await page.addScriptTag({ path: path.join(path.dirname(fromWeb.resolve('livekit-client')), 'livekit-client.umd.js') });
   await page.evaluate(async ({ url, token }) => {
@@ -144,7 +146,7 @@ test('regular V2 owner publishes video under per-source SFU grants', {
       document.body.append(element);
       void element.play();
       if (track.kind === 'audio') {
-        const ctx = window.audioContext = new AudioContext();
+        const ctx = window.audioContext = new AudioContext({ sampleRate: 48000, sinkId: { type: 'none' } });
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 4096;
         analyser.smoothingTimeConstant = 0;
@@ -164,8 +166,10 @@ test('regular V2 owner publishes video under per-source SFU grants', {
     });
     await window.room.connect(url, token);
   }, { url, token: jwt(room, 'observer01', false) });
+  t.diagnostic('Mixed video observer connected.');
   await session.request('owner-mic', { enabled: true, inputDevice: 'test-input:tone' });
   await page.waitForFunction(id => window.hearsTone?.(id), identity, { timeout: 8000 });
+  t.diagnostic('Mixed video observer decoded the native microphone.');
 
   async function publish(source) {
     for (let attempt = 0; ; attempt++) {
@@ -196,7 +200,8 @@ test('regular V2 owner publishes video under per-source SFU grants', {
         part.copyTo(bytes);
         chunk = Array.from(bytes);
       }, error(e) { throw e; } });
-      encoder.configure({ codec: 'vp8', width, height: 64, bitrate: 150000, framerate: 20 });
+      encoder.configure({ codec: 'vp8', width, height: 64, bitrate: 150000, framerate: 20,
+        hardwareAcceleration: 'prefer-software' });
       const videoFrame = new VideoFrame(canvas, { timestamp: 0 });
       encoder.encode(videoFrame, { keyFrame: true });
       videoFrame.close();
@@ -204,6 +209,7 @@ test('regular V2 owner publishes video under per-source SFU grants', {
       encoder.close();
       return chunk;
     }, { width, channel });
+    t.diagnostic('Encoded synthetic VP8 ' + source + ' frame at width ' + width + '.');
     let sequence = width === 64 ? 501 : 2;
     const end = performance.now() + 10000;
     let visible = false;

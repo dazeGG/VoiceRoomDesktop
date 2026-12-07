@@ -113,7 +113,7 @@ function measure(stream, identity) {
 
 window.ownerEntry = {
   async observe({ url, token }) {
-    ctx = new AudioContext();
+    ctx = new AudioContext({ sampleRate: 48000, sinkId: { type: 'none' } });
     await ctx.resume();
     observer = new Room();
     observer.on(RoomEvent.TrackSubscribed, tap);
@@ -156,7 +156,7 @@ window.ownerEntry = {
   held: () => state.pushToTalkActive,
   async join({ roomId, generation, self, other }) {
     const pinia = setActivePinia(createPinia());
-    ctx = new AudioContext();
+    ctx = new AudioContext({ sampleRate: 48000, sinkId: { type: 'none' } });
     await ctx.resume();
     const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async (constraints) => {
@@ -255,6 +255,8 @@ window.ownerEntry = {
     );
     localStorage.setItem('voice-room:notification-volume', '0');
     Object.assign(state, {
+      // The native playout bridge requires 48 kHz regardless of the host's default sink.
+      audioContext: ctx,
       roomId,
       peerId: self,
       sessionToken: 'c'.repeat(32),

@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
@@ -21,6 +21,36 @@ const frame = { sid: 'TR_camera', sequence: 1, timestampUs: 0, width: 96, height
 const livekit = process.env.VR_VOICE_TEST_LIVEKIT;
 const helper = process.env.VR_VOICE_TEST_OWNER_HELPER;
 const webRepo = process.env.VR_VOICE_TEST_WEB;
+const testHardwareVideo = process.env.VR_VOICE_TEST_MF_VIDEO === '1';
+
+test('raw camera demand belongs to a scoped owner and requires explicit per-track state', () => {
+  const { isHello, isReply, isError } = require('../electron/native/voice-protocol');
+  const { validRawVideoPayload } = require('../electron/native/voice-raw-video');
+  const command = 'owner-raw-video-demand';
+  const base = { receive: true, capture: true, publish: true, outputSelection: true, ownerVersion: 2 };
+  const hello = extra => ({ helperVersion: '0.1.0', capabilities: { ...base, ...extra } });
+  assert.equal(isHello(hello({ rawVideoVersion: 1 }), true, false, true), true);
+  assert.equal(isHello(hello({ rawVideoDemandVersion: 1 }), true, false, true), false);
+  assert.equal(isHello(hello({ rawVideoVersion: 1, rawVideoDemandVersion: 1 }), true, false, true), true);
+  const data = { sid: 'TR_camera', needed: false };
+  assert.equal(validRawVideoPayload(command, { sid: data.sid }), true);
+  assert.equal(validRawVideoPayload(command, data), false);
+  assert.equal(isReply(command, { command, data }, true), true);
+  assert.equal(isReply(command, { command, data }, true, true), false);
+  assert.equal(isReply(command, { command, data: { sid: data.sid } }, true), false);
+  assert.equal(isError(command, { command, code: 'video-demand-unsupported' }), true);
+});
+
+test('ordinary Electron capture supplies usable camera and screen frames to the native publisher', {
+  skip: !(process.platform === 'win32' && webRepo && testHardwareVideo) && 'requires the experimental Windows/web checkout'
+}, t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vr-raw-video-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  execFileSync(require('electron'), [path.join(__dirname, 'fixtures/native-owner-video-input.cjs'), dir],
+    { env, windowsHide: true, timeout: 20000, stdio: 'pipe' });
+});
 
 test('video payloads preserve the exact bounded byte view and never accept extra sources or quality downgrades', () => {
   const view = Buffer.from([255, 1, 2, 3, 255]).subarray(1, 4);
@@ -57,7 +87,7 @@ for (const saturated of [false, true]) {
   });
 }
 
-test('regular V2 owner transports browser VP8 only under an explicit per-source SFU grant', {
+test('regular V2 owner publishes video under per-source SFU grants', {
   timeout: 50000, skip: !(livekit && helper && webRepo) && 'requires pinned local SFU, synthetic owner helper and browser'
 }, async t => {
   const fromWeb = createRequire(path.resolve(webRepo, 'package.json'));
@@ -81,7 +111,7 @@ test('regular V2 owner transports browser VP8 only under an explicit per-source 
   const input = path.join(dir, 'inputs.json');
   writeFileSync(endpoint, JSON.stringify([{ id: 'test-output:default', name: 'Virtual output', isDefault: true }]));
   writeFileSync(input, JSON.stringify([{ id: 'test-input:tone', name: 'Virtual tone', isDefault: true }]));
-  const session = new VoiceSession(helper, { ownerV2: true, callScoped: true,
+  const session = new VoiceSession(helper, { ownerV2: true, callScoped: true, rawVideo: testHardwareVideo,
     spawnChild: (exe, args, opts) => spawn(exe, args, { ...opts, env: { ...process.env,
       VR_VOICE_TEST_ENDPOINTS: endpoint, VR_VOICE_TEST_INPUTS: input, VR_VOICE_TEST_VIRTUAL_OUTPUTS: '1' } }) });
   t.after(() => session.stop());
@@ -213,5 +243,81 @@ test('regular V2 owner transports browser VP8 only under an explicit per-source 
     assert.ok(performance.now() < removedBy, 'SFU still advertises sources ' + sources.join(','));
     await delay(30);
   }
+  await t.test('hardware H.264 frames use the granted voice owner while its microphone stays audible',
+    { skip: !testHardwareVideo && 'requires an experimental Windows build and a hardware H.264 encoder' }, async () => {
+      const profile = { source: 'camera', width: 960, height: 540, maxBitrate: 900000, maxFramerate: 24 };
+      await assert.rejects(session.request('owner-raw-video-add', profile), { code: 'video-source-denied' });
+      await grant([1, 2]);
+      const publishDeadline = performance.now() + 5000;
+      let rawSid;
+      while (!rawSid) {
+        try { rawSid = (await session.request('owner-raw-video-add', profile)).sid; }
+        catch (error) {
+          if (error.code !== 'video-source-denied' || performance.now() >= publishDeadline) throw error;
+          await delay(50);
+        }
+      }
+      // Chromium can expose the camera's full sensor frame while negotiating
+      // a smaller display size. The native publisher owns that downscale.
+      const inputWidth = 1280;
+      const inputHeight = 720;
+      const pixels = inputWidth * inputHeight;
+      const red = Buffer.alloc(pixels * 3 / 2, 81);
+      red.fill(90, pixels, pixels * 5 / 4);
+      red.fill(240, pixels * 5 / 4);
+      let sequence = 0;
+      const send = () => session.request('owner-raw-video-frame', {
+        sid: rawSid, width: inputWidth, height: inputHeight, bytes: red,
+        sequence: ++sequence, timestampUs: Math.round(sequence * 1000000 / profile.maxFramerate)
+      });
+      const decodeDeadline = performance.now() + 8000;
+      for (;;) {
+        assert.deepEqual(await send(), { accepted: true });
+        await delay(42);
+        const received = await page.evaluate(async ({ rawSid, identity }) => {
+          const seen = window.received[rawSid];
+          if (seen?.identity !== identity || seen.source !== 'camera' || !window.hearsTone(identity) ||
+              seen.element.readyState < 2 || seen.element.videoWidth !== 960 || seen.element.videoHeight !== 540) return false;
+          const peer = window.room.remoteParticipants.get(identity);
+          const publication = peer?.getTrackPublicationBySid(rawSid);
+          const report = await publication?.track?.getRTCStatsReport();
+          if (!report || !Array.from(report.values()).some(stat => stat.type === 'inbound-rtp' &&
+              stat.framesDecoded > 1 && report.get(stat.codecId)?.mimeType === 'video/H264')) return false;
+          const ctx = new OffscreenCanvas(1, 1).getContext('2d');
+          ctx.drawImage(seen.element, 0, 0, 1, 1);
+          const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+          return r > 170 && g < 60 && b < 60;
+        }, { rawSid, identity });
+        if (received) break;
+        assert.ok(performance.now() < decodeDeadline, 'no decoded red H.264 camera and audible microphone');
+      }
+      const demand = () => session.request('owner-raw-video-demand', { sid: rawSid });
+      assert.deepEqual(await demand(), { sid: rawSid, needed: true });
+      for (const subscribed of [false, true]) {
+        await page.evaluate(({ identity, rawSid, subscribed }) => {
+          window.room.remoteParticipants.get(identity).getTrackPublicationBySid(rawSid).setSubscribed(subscribed);
+        }, { identity, rawSid, subscribed });
+        const deadline = performance.now() + 15000;
+        // A subscriber must be able to wake the sender without another input frame.
+        while ((await demand()).needed !== subscribed) {
+          assert.ok(performance.now() < deadline, 'camera demand did not follow subscription');
+          if (!subscribed) assert.deepEqual(await send(), { accepted: true });
+          await delay(100);
+        }
+      }
+      await grant([2]);
+      const revokeDeadline = performance.now() + 5000;
+      for (;;) {
+        try { await send(); }
+        catch (error) {
+          if (!['video-source-denied', 'video-absent'].includes(error.code)) throw error;
+          break;
+        }
+        assert.ok(performance.now() < revokeDeadline, 'raw frames accepted after camera grant revocation');
+        await delay(30);
+      }
+      assert.deepEqual(await session.request('owner-raw-video-remove', { sid: rawSid }), { removed: true });
+      await assert.rejects(demand(), { code: 'video-absent' });
+    });
   assert.deepEqual(await session.request('owner-mic', { enabled: false, inputDevice: null }), { enabled: false });
 });

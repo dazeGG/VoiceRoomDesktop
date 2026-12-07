@@ -8,6 +8,23 @@ helper. They omit upstream tests, standalone WebRTC build tooling and
 Linux-only hardware acceleration sources. See the [Apache license](LICENSE)
 and [upstream notices](webrtc-sys/NOTICE.md).
 
+## Experimental Windows H.264
+
+The local `libwebrtc` stats binding preserves a missing outbound
+`active` field as `None`. Raw camera capture uses explicitly inactive
+sender encodings to pause IPC. Treating an omitted field as false would
+also pause cameras when the native stats report is incomplete.
+
+The `windows-mf-video` Cargo feature builds the Media Foundation encoder
+and decoder from [LiveKit Rust SDK PR 1282](https://github.com/livekit/rust-sdks/pull/1282)
+at commit `6f678123d7b4f195a88c6e6610ff879bb0d0ebab` against the same
+WebRTC prebuilt as the voice helper. The local build script gates the
+upstream sources and Windows GUID libraries on that feature. To stage a
+development helper or build an experimental Windows package, set
+`VOICE_ROOM_BUILD_MF_VIDEO=1` for the regular build command. For direct
+Cargo builds, pass `--features windows-mf-video`. The driver supplies the
+H.264 Media Foundation transform. Each target GPU needs a runtime check.
+
 The `audio_track` bridge exposes `RtcAudioTrack::set_remote_volume` for
 remote sources. The shim validates [0, 4] and adds a gain marker sink on
 the owning runtime's signaling thread. The pinned receive channel invokes

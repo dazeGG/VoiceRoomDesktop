@@ -279,6 +279,35 @@ helper against the pinned loopback SFU. Supply `VR_VOICE_TEST_WEB`,
 build). The test uses a virtual audio input and canvas-generated video. SFU
 administration in this fixture simulates an independent grant for each source.
 
+### Experimental Windows H.264 publication
+
+The regular owner can encode raw I420 camera and screen frames using the
+driver's Media Foundation H.264 transform. WebRTC publishes simulcast
+layers under the voice participant's existing connection. This uses a
+different input API from the encoded VP8 commands above. See the
+[vendor version and build flag](../native/voice/vendor/README.md#experimental-windows-h264).
+The desktop process requires `VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO=1` in
+addition to the regular voice owner flags. The API requires
+`NATIVE_VOICE_EXPERIMENTAL_RAW_VIDEO=1` and the existing mixed-owner
+admission configuration. The helper probes the Windows hardware encoder
+before the desktop advertises this mode.
+
+An owner helper can additionally advertise `rawVideoDemandVersion: 1` in
+its runtime hello. For a live raw camera, `owner-raw-video-demand {sid}`
+returns `{sid, needed}`. Only explicit inactive flags for all three H.264
+sender encodings allow the renderer to skip frame readback and IPC. It
+keeps the original capture and publication alive, checking again in
+100 ms while idle and every five seconds while sending. Missing evidence,
+a mismatched SID or an unavailable query leaves frame delivery enabled.
+Older helpers continue with the existing raw-frame path.
+
+Run the same loopback test with `VR_VOICE_TEST_MF_VIDEO=1` and an owner
+helper built with `--features receive-test,windows-mf-video` on a Windows
+host with a hardware H.264 encoder. The receiver checks decoded H.264
+pixels and the running microphone on the same identity. The test removes
+the camera grant while the source is sending and checks that further frames
+are rejected.
+
 ### Browser companion compatibility decision
 
 The approved Stage 4 amendment keeps the existing Chromium video publishers

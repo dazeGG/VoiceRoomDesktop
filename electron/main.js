@@ -190,6 +190,7 @@ const nativeVoice = enableNativeVoice ? require('./native/voice-ipc').createNati
   isTrustedFrame,
   trustedOrigin: TRUSTED_ORIGIN,
   enableOwnerV2: enableVoiceOwner,
+  enableRawVideo: enableVoiceOwner && process.env.VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO === '1',
   enablePrivateV1: enablePrivateVoice,
   privateMedia,
   mediaOrigins: !app.isPackaged || buildProfile?.channel === 'dev'

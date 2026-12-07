@@ -137,6 +137,7 @@ if (canExposeNativeVoice()) {
     setOwnerMic: (input) => ipcRenderer.invoke('desktop-native-voice:owner-mic', input),
     renewOwner: (input) => ipcRenderer.invoke('desktop-native-voice:owner-renew', input),
     readOwnerMedia: (input) => ipcRenderer.invoke('desktop-native-voice:owner-snapshot', input),
+    ownerRawVideo: (input) => ipcRenderer.invoke('desktop-native-voice:owner-raw-video', input),
     update: (input) => ipcRenderer.invoke('desktop-native-voice:update', input),
     stop: (input) => ipcRenderer.invoke('desktop-native-voice:stop', input),
     stopWithReason: (input) => ipcRenderer.invoke('desktop-native-voice:stop', input),

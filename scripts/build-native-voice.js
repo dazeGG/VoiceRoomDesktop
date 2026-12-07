@@ -32,7 +32,9 @@ async function build() {
     await prepareRnnoise(cwd);
     await preparePrebuilt(cwd);
   }
-  const result = spawnSync(cargo, cargoArgs || ['build', '--release', '--locked'], {
+  const buildArgs = ['build', '--release', '--locked'];
+  if (env.VOICE_ROOM_BUILD_MF_VIDEO === '1') buildArgs.push('--features', 'windows-mf-video');
+  const result = spawnSync(cargo, cargoArgs || buildArgs, {
     cwd,
     env,
     stdio: 'inherit',
@@ -51,6 +53,8 @@ async function build() {
     fs.copyFileSync(path.join(target, 'x86_64-pc-windows-msvc', 'release', 'voiceroom-voice.exe'), file);
     fs.copyFileSync(path.join(cwd, '.webrtc', 'rnnoise-v0.2', 'source', 'COPYING'), path.join(output, 'RNNoise-LICENSE.txt'));
     fs.copyFileSync(path.join(cwd, 'vendor', 'Chromium-Compressor-LICENSE.txt'), path.join(output, 'Chromium-Compressor-LICENSE.txt'));
+    fs.copyFileSync(path.join(cwd, 'vendor', 'LICENSE'), path.join(output, 'LiveKit-LICENSE.txt'));
+    fs.copyFileSync(path.join(cwd, 'vendor', 'webrtc-sys', 'NOTICE.md'), path.join(output, 'LiveKit-NOTICE.md'));
     console.log(`Built VoiceRoomVoice.exe (${fs.statSync(file).size} bytes).`);
   }
 }

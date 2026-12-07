@@ -1,6 +1,6 @@
 use crate::{device_worker::DeviceWorker, media_snapshot::OwnerMedia, Reply};
 use livekit::{
-    options::{AudioEncoding, TrackPublishOptions},
+    options::TrackPublishOptions,
     prelude::*,
     rtc_engine::lk_runtime::LkRuntime,
     webrtc::{
@@ -10,6 +10,7 @@ use livekit::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+use voiceroom_voice::media_publish::microphone_options;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -180,16 +181,10 @@ impl Owner {
             // The input ADM stays closed while the SFU authorizes this publication.
             let track = LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Device);
             track.mute();
-            let options = TrackPublishOptions {
-                source: TrackSource::Microphone,
-                audio_encoding: Some(AudioEncoding {
-                    max_bitrate: 64_000,
-                }),
-                dtx: true,
-                red: room.e2ee_manager().encryption_type() == livekit::e2ee::EncryptionType::None
+            let options = microphone_options(
+                room.e2ee_manager().encryption_type() == livekit::e2ee::EncryptionType::None
                     && TrackPublishOptions::default().red,
-                ..Default::default()
-            };
+            );
             tokio::time::timeout(
                 Duration::from_secs(5),
                 room.local_participant()

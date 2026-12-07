@@ -193,11 +193,11 @@ mod tests {
         protocol::write(&mut wire, &frame).unwrap();
         wire.extend_from_slice(&[42; BYTES]);
         assert_eq!(
-            mixed_video::read(&mut &wire[..], false, false).err(),
+            mixed_video::read(&mut &wire[..], false, false, false).err(),
             Some("bad-frame")
         );
         assert_eq!(
-            mixed_video::read(&mut &wire[..wire.len() - 1], true, false).err(),
+            mixed_video::read(&mut &wire[..wire.len() - 1], true, false, false).err(),
             Some("bad-frame")
         );
         protocol::write(
@@ -211,7 +211,7 @@ mod tests {
         .unwrap();
         let mut stream = &wire[..];
         assert_eq!(
-            mixed_video::read(&mut stream, true, false)
+            mixed_video::read(&mut stream, true, false, false)
                 .unwrap()
                 .unwrap()
                 .1,

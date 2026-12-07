@@ -4,6 +4,7 @@ const { validPlayout, VERSION } = require('./voice-frames');
 const { exact, publicCode } = require('./voice-protocol');
 const { OWNER_AUDIO, isPrivateCredential, isPrivateCommand } = require('./voice-private');
 const { MAX_LEASE_MS, isOwnerStart, liveExpiry, validLease } = require('./voice-owner');
+const { RAW_VIDEO_COMMANDS, validRawVideoPayload } = require('./voice-raw-video');
 
 const PRIVATE_CUES = new Set(['peer-join', 'peer-leave', 'mic-mute', 'mic-unmute',
   'output-mute', 'output-unmute', 'stream-start', 'stream-stop', 'stream-viewer-join', 'stream-viewer-leave']);
@@ -202,9 +203,11 @@ function createVoiceQuitHandler(app, stop) {
 function createNativeVoiceIpc({
   app, ipcMain, isTrustedFrame, trustedOrigin, mediaOrigins, startNativeVoice, stopNativeVoice,
   outputProbeIdleMs = OUTPUT_PROBE_IDLE_MS, log, enableOwnerV2 = false, enablePrivateV1 = false,
+  enableRawVideo = false,
   pttCutoffMs = 350,
   privateMedia,
   probePrivateVoice = () => require('./voice').probePrivateVoice(),
+  probeRawVideo = () => require('./voice').probeRawVideo(),
   attachPrivateAgreement = options => require('./voice-private-agreement').attachNativePrivateAgreement(options)
 }) {
   const origins = resolveVoiceOrigins(trustedOrigin, mediaOrigins);
@@ -214,6 +217,7 @@ function createNativeVoiceIpc({
   let privateProbe;
   let privateAvailable = false;
   let privatePlayoutAvailable = false;
+  let rawVideoProbe;
   let primary = null;
   let generation = 0;
   let accepting = false;
@@ -494,16 +498,21 @@ function createNativeVoiceIpc({
       const base = { available: true, protocol: VERSION, ...(enableOwnerV2 && {
         ownerVersion: 2, ownerAudio: browserPlayoutVersion === 1 ? { ...OWNER_AUDIO, browserPlayoutVersion } : OWNER_AUDIO
       }) };
-      if (!enablePrivateV1) return base;
-      privateProbe ??= Promise.resolve().then(probePrivateVoice).then(result => {
-        privatePlayoutAvailable = result?.privateVersion === 1 && result.privatePlayoutVersion === 1;
-        privateAvailable = result === true || result?.privateVersion === 1;
-        return privateAvailable;
-      }, () => false);
-      return privateProbe.then(ok => {
+      if (enableOwnerV2 && enableRawVideo) rawVideoProbe ??= Promise.resolve().then(probeRawVideo).catch(() => false);
+      if (enablePrivateV1) {
+        privateProbe ??= Promise.resolve().then(probePrivateVoice).then(result => {
+          privatePlayoutAvailable = result?.privateVersion === 1 && result.privatePlayoutVersion === 1;
+          privateAvailable = result === true || result?.privateVersion === 1;
+          return privateAvailable;
+        }, () => false);
+      }
+      if (!rawVideoProbe && !privateProbe) return base;
+      return Promise.all([rawVideoProbe, privateProbe]).then(([raw, privateAudio]) => {
         if (!stillCurrent(caller)) throw untrustedFrame();
-        return ok ? { ...base, privateVersion: 1, ownerAudio: base.ownerAudio ?? OWNER_AUDIO,
-          ...(privateMedia && privatePlayoutAvailable && { privateMediaVersion: 2 }) } : base;
+        return { ...base, ...(raw === true && { rawVideoVersion: 1 }), ...(privateAudio && {
+          privateVersion: 1, ownerAudio: base.ownerAudio ?? OWNER_AUDIO,
+          ...(privateMedia && privatePlayoutAvailable && { privateMediaVersion: 2 })
+        }) };
       });
     });
     ipcMain.handle(`${CHANNEL}capture-cutoff`, async (event, ...extra) => {
@@ -608,7 +617,10 @@ function createNativeVoiceIpc({
         outputProbe = null;
         using = owner;
         try {
-          const session = probe ?? await startNativeVoice({ callScoped: true, ...(ownerV2 && { ownerV2: true }), ...(privateCall && { privateV1: true, privateOrigins: origins }) });
+          const rawVideo = ownerV2 && await rawVideoProbe === true;
+          if (current !== owner || !stillCurrent(owner)) return rejected('session-stopped');
+          const session = probe ?? await startNativeVoice({ callScoped: true, ...(ownerV2 && { ownerV2: true }),
+            ...(rawVideo && { rawVideo: true }), ...(privateCall && { privateV1: true, privateOrigins: origins }) });
           if (current !== owner || !stillCurrent(owner)) return rejected('session-stopped');
           owner.session = session;
           if (ownerV2) browserPlayoutVersion = session.capabilities?.browserPlayoutVersion;
@@ -640,7 +652,13 @@ function createNativeVoiceIpc({
             return rejected('owner-mismatch');
           }
           if (privateCall && current === owner && stillCurrent(owner)) bindPrivateAgreement(owner, session, role);
-          return current === owner && stillCurrent(owner) ? { ok: true } : rejected('session-stopped');
+          return current === owner && stillCurrent(owner)
+            ? {
+              ok: true,
+              ...(rawVideo && session.capabilities?.rawVideoVersion === 1 && { rawVideoVersion: 1 }),
+              ...(rawVideo && session.capabilities?.rawVideoDemandVersion === 1 && { rawVideoDemandVersion: 1 })
+            }
+            : rejected('session-stopped');
         } catch (error) {
           await retire(owner, error?.code);
           return rejected(publicCode(error?.code));
@@ -740,6 +758,20 @@ function createNativeVoiceIpc({
       if (owner.deadline <= performance.now() || !owner.session) throw new Error('session-stopped');
       return owner;
     }
+    ipcMain.handle(`${CHANNEL}owner-raw-video`, async (event, input, ...extra) => {
+      const owner = activeOwner(event, input, ['generation', 'command', 'payload']);
+      if (extra.length || !RAW_VIDEO_COMMANDS.includes(input.command) ||
+          !validRawVideoPayload(input.command, input.payload)) throw new Error('bad-payload');
+      if (!enableRawVideo || owner.session.capabilities?.rawVideoVersion !== 1) return rejected('video-hardware-unavailable');
+      if (!owner.armed || input.generation !== owner.mediaGeneration || !stillCurrent(owner)) return rejected('session-stopped');
+      try {
+        const reply = await owner.session.request(input.command, input.payload);
+        if (current !== owner || !stillCurrent(owner) || performance.now() >= owner.deadline) return rejected('session-stopped');
+        return { ok: true, ...reply };
+      } catch (error) {
+        return rejected(publicCode(error?.code));
+      }
+    });
     ipcMain.handle(`${CHANNEL}owner-renew`, (event, input, ...extra) => {
       const owner = activeOwner(event, input, ['expiresAt']);
       if (extra.length || !liveExpiry(input.expiresAt)) return rejected('bad-payload');

@@ -94,6 +94,7 @@ module.exports = {
     'electron/native/voice-private-media-host.js',
     'electron/native/private-agreement.cjs',
     'electron/native/voice-mixed-video.js',
+    'electron/native/voice-raw-video.js',
     'electron/notifications.js',
     'electron/desktop-settings.js',
     'electron/localization/index.js',

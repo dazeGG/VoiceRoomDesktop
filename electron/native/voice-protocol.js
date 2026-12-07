@@ -3,10 +3,13 @@
 const { PRIVATE_COMMANDS, isPrivateReply, isPrivateSnapshot } = require('./voice-private');
 const { isOwnerMedia } = require('./voice-owner');
 const { VIDEO_COMMANDS, VIDEO_ERRORS, isVideoReply } = require('./voice-mixed-video');
+const { RAW_VIDEO_COMMANDS, RAW_VIDEO_ERRORS, isRawVideoReply } = require('./voice-raw-video');
 
 const version = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/;
 const errors = {
   ...Object.fromEntries(VIDEO_COMMANDS.map(kind => [kind, VIDEO_ERRORS])),
+  ...Object.fromEntries(RAW_VIDEO_COMMANDS.map(kind => [kind, RAW_VIDEO_ERRORS])),
+  'owner-raw-video-demand': [...RAW_VIDEO_ERRORS, 'video-demand-unsupported'],
   'private-attribute': ['bad-payload', 'private-agreement', 'not-joined', 'device-probe-timeout'],
   'private-key': ['bad-payload', 'private-agreement', 'not-joined', 'device-probe-timeout'],
   'private-snapshot': ['bad-payload', 'not-joined'],
@@ -53,7 +56,7 @@ const count = (value) => Number.isSafeInteger(value) && value >= 0;
 const nullable = (value, valid) => value === null || valid(value);
 const text = (value) => typeof value === 'string';
 
-function isHello(payload, owner = false, privateCall = false) {
+function isHello(payload, owner = false, privateCall = false, rawVideo = false) {
   const keys = ['receive', 'capture', 'publish', 'outputSelection'];
   if (privateCall) {
     keys.push('privateVersion');
@@ -62,6 +65,10 @@ function isHello(payload, owner = false, privateCall = false) {
   else if (owner) {
     keys.push('ownerVersion');
     if (payload?.capabilities?.browserPlayoutVersion === 1) keys.push('browserPlayoutVersion');
+    if (rawVideo && payload?.capabilities?.rawVideoVersion === 1) {
+      keys.push('rawVideoVersion');
+      if (payload.capabilities.rawVideoDemandVersion === 1) keys.push('rawVideoDemandVersion');
+    }
   }
   return exact(payload, ['helperVersion', 'capabilities'])
     && text(payload.helperVersion) && version.test(payload.helperVersion)
@@ -126,6 +133,7 @@ function isReply(kind, payload, owner = false, privateCall = false) {
   if (kind === 'owner-playout') return owner && !privateCall && exact(payload.data, []);
   if (kind === 'private-playout' || kind === 'private-playout-stop') return privateCall && exact(payload.data, []);
   if (VIDEO_COMMANDS.includes(kind)) return owner && isVideoReply(kind, payload.data);
+  if (RAW_VIDEO_COMMANDS.includes(kind)) return owner && !privateCall && isRawVideoReply(kind, payload.data);
   if (PRIVATE_COMMANDS.includes(kind)) return privateCall && isPrivateReply(kind, payload.data);
   if (privateCall && kind === 'owner-join') return false;
   owner ||= privateCall;

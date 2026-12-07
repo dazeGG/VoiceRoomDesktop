@@ -20,7 +20,7 @@ async function verify(resources) {
   }
   const bin = path.join('native', 'bin', 'windows');
   const unpacked = path.join(resources, 'app.asar.unpacked', bin);
-  for (const name of ['VoiceRoomVoice.exe', 'RNNoise-LICENSE.txt', 'Chromium-Compressor-LICENSE.txt']) {
+  for (const name of ['VoiceRoomVoice.exe', 'RNNoise-LICENSE.txt', 'Chromium-Compressor-LICENSE.txt', 'LiveKit-LICENSE.txt', 'LiveKit-NOTICE.md']) {
     assert.ok(fs.readFileSync(path.join(unpacked, name)).equals(fs.readFileSync(path.join(root, bin, name))), name);
   }
   for (const mode of [{}, { ownerV2: true }, { privateV1: true }]) {

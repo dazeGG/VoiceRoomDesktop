@@ -25,6 +25,7 @@ use tokio::{
     sync::mpsc,
     time::{interval, timeout, MissedTickBehavior},
 };
+use voiceroom_voice::media_publish::hardware_h264;
 
 type Reply = Result<Value, &'static str>;
 
@@ -121,6 +122,7 @@ impl Session {
         join: Join,
         device: &DeviceWorker,
         private: Option<private_call::PrivateCall>,
+        dynacast: bool,
     ) -> Result<Self, &'static str> {
         if private.is_some() && (!join.muted || !join.tracks.is_empty()) {
             return Err("bad-payload");
@@ -143,6 +145,7 @@ impl Session {
         })?;
         let mut options = RoomOptions::default();
         options.auto_subscribe = false;
+        options.dynacast = dynacast;
         options.encryption = private.as_ref().map(private_call::PrivateCall::options);
         let connected = timeout(
             Duration::from_secs(10),
@@ -484,6 +487,7 @@ async fn handle(
     payload: Value,
     mode: Mode,
     secret: Option<private_call::Secret>,
+    raw_video: bool,
 ) -> Reply {
     let owner_mode = mode != Mode::Receive;
     match kind {
@@ -517,7 +521,7 @@ async fn handle(
             } else {
                 (None, owner_capture::Owner::from_join(&mut fields)?)
             };
-            let mut joined = Session::connect(decode(fields)?, device, private).await?;
+            let mut joined = Session::connect(decode(fields)?, device, private, raw_video).await?;
             if !owner.matches(&joined.room)
                 || (mode == Mode::Owner && !owner_capture::Owner::readonly_bootstrap(&joined.room))
                 || joined
@@ -631,7 +635,7 @@ async fn handle(
             if session.is_some() {
                 return Err("already-joined");
             }
-            let joined = Session::connect(decode(payload)?, device, None).await?;
+            let joined = Session::connect(decode(payload)?, device, None, false).await?;
             let state = joined.reported_device();
             *session = Some(joined);
             Ok(state)
@@ -688,7 +692,12 @@ fn emit(
     )
 }
 
-async fn run(epoch: &str, mode: Mode, writer: impl Write + Send + 'static) -> io::Result<()> {
+async fn run(
+    epoch: &str,
+    mode: Mode,
+    raw_video: bool,
+    writer: impl Write + Send + 'static,
+) -> io::Result<()> {
     let owner_mode = mode != Mode::Receive;
     if mode == Mode::Private {
         private_call::enable_private_frames();
@@ -709,6 +718,10 @@ async fn run(epoch: &str, mode: Mode, writer: impl Write + Send + 'static) -> io
     } else if owner_mode {
         capabilities["ownerVersion"] = 2.into();
         capabilities["browserPlayoutVersion"] = 1.into();
+        if raw_video {
+            capabilities["rawVideoVersion"] = 1.into();
+            capabilities["rawVideoDemandVersion"] = 1.into();
+        }
     }
     emit(
         &output,
@@ -736,7 +749,12 @@ async fn run(epoch: &str, mode: Mode, writer: impl Write + Send + 'static) -> io
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         loop {
-            match mixed_video::read(&mut input, mode == Mode::Owner, mode == Mode::Private) {
+            match mixed_video::read(
+                &mut input,
+                mode == Mode::Owner,
+                mode == Mode::Private,
+                raw_video,
+            ) {
                 Ok(Some((frame, mut bytes))) => {
                     if mode == Mode::Private
                         && frame.kind == "private-playout-stop"
@@ -833,6 +851,12 @@ async fn run(epoch: &str, mode: Mode, writer: impl Write + Send + 'static) -> io
                 };
                 let shutdown = frame.kind == "shutdown" && empty(&frame.payload).is_ok();
                 if mode == Mode::Owner && frame.v == VERSION && frame.epoch == epoch && frame.id != 0 && mixed_video::command(&frame.kind) {
+                    if mixed_video::raw_command(&frame.kind) && !raw_video {
+                        emit(&output, epoch, frame.id, "error", json!({
+                            "command":frame.kind,"code":"video-hardware-unavailable"
+                        }))?;
+                        continue;
+                    }
                     if let Some(joined) = &mut session {
                         if let Some(video) = &mut joined.video {
                             video.dispatch(joined.room.clone(), frame, bytes, output.clone())?;
@@ -862,7 +886,7 @@ async fn run(epoch: &str, mode: Mode, writer: impl Write + Send + 'static) -> io
                             Ok(json!({}))
                         })
                     }
-                    else { handle(&mut session, &device, &frame.kind, frame.payload, mode, secret).await };
+                    else { handle(&mut session, &device, &frame.kind, frame.payload, mode, secret, raw_video).await };
                 if mode == Mode::Private && frame.kind == "private-playout" { protocol::erase(&mut bytes); }
                 if result.is_ok() && matches!(frame.kind.as_str(), "owner-join" | "private-join") {
                     session.as_mut().unwrap().browser = Some(browser.clone());
@@ -1061,15 +1085,25 @@ fn main() {
         );
         return;
     }
+    if matches!(args.as_slice(), [flag] if flag == "--windows-mf-video-capabilities") {
+        println!(
+            "{}",
+            json!({ "rawVideoVersion": u32::from(hardware_h264()) })
+        );
+        return;
+    }
     serve(args);
 }
 
 #[tokio::main]
 async fn serve(args: Vec<String>) {
-    let (epoch, parent_pid, mode) = match args.as_slice() {
-        [epoch, pid] => (epoch, pid, Mode::Receive),
-        [epoch, pid, mode] if mode == "--owner-v2" => (epoch, pid, Mode::Owner),
-        [epoch, pid, mode] if mode == "--private-v1" => (epoch, pid, Mode::Private),
+    let (epoch, parent_pid, mode, raw_requested) = match args.as_slice() {
+        [epoch, pid] => (epoch, pid, Mode::Receive, false),
+        [epoch, pid, mode] if mode == "--owner-v2" => (epoch, pid, Mode::Owner, false),
+        [epoch, pid, mode, raw] if mode == "--owner-v2" && raw == "--windows-mf-video" => {
+            (epoch, pid, Mode::Owner, true)
+        }
+        [epoch, pid, mode] if mode == "--private-v1" => (epoch, pid, Mode::Private, false),
         _ => {
             eprintln!("voice: invalid startup arguments");
             std::process::exit(2);
@@ -1094,7 +1128,8 @@ async fn serve(args: Vec<String>) {
         eprintln!("voice: {code}");
         std::process::exit(2);
     }
-    if run(epoch, mode, io::stdout()).await.is_err() {
+    let raw_video = raw_requested && hardware_h264();
+    if run(epoch, mode, raw_video, io::stdout()).await.is_err() {
         eprintln!("voice: pipe-write-failed");
     }
 }

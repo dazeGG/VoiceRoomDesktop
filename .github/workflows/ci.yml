@@ -160,8 +160,8 @@ jobs:
           VOICE_ROOM_REQUIRE_NATIVE_VOICE: '1'
         run: node --test test/native-voice.test.js
 
-      - name: Build native voice receive integration binaries
-        run: node scripts/build-native-voice.js --cargo build --release --locked --features receive-test --bins --examples
+      - name: Build native voice and experimental Windows video integration binaries
+        run: node scripts/build-native-voice.js --cargo build --release --locked --features receive-test,windows-mf-video --bins --examples
 
       - name: Checkout matching web call engine for native interoperability
         uses: actions/checkout@v4

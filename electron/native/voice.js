@@ -9,8 +9,10 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { PRIVATE_COMMANDS, hasPrivateAudio, isPrivateCredential, isPrivateCommand, encodePrivateKey } = require('./voice-private');
 const { createDecoder, encode, encodePlayout, validPlayout, VERSION } = require('./voice-frames');
 const { VIDEO_COMMANDS, validVideoPayload, encodeVideoFrame } = require('./voice-mixed-video');
+const { RAW_VIDEO_COMMANDS, validRawVideoPayload, encodeRawVideoFrame } = require('./voice-raw-video');
 const { exact, isHello, isReady, isEvent, isReply, isError } = require('./voice-protocol');
 
+const isVideoCommand = kind => VIDEO_COMMANDS.includes(kind) || RAW_VIDEO_COMMANDS.includes(kind);
 const REQUEST_TIMEOUT_MS = 2500;
 const MAX_PENDING_REQUESTS = 16;
 const MAX_PLAYOUT_PENDING = 4;
@@ -59,6 +61,22 @@ function probePrivateVoice() {
   });
 }
 
+function probeRawVideo() {
+  const helper = findVoiceHelper();
+  if (!helper) return Promise.resolve(false);
+  return new Promise(resolve => {
+    execFile(helper, ['--windows-mf-video-capabilities'], { windowsHide: true, timeout: 2000, maxBuffer: 1024 }, (error, stdout) => {
+      if (error) return resolve(false);
+      try {
+        const capability = JSON.parse(stdout);
+        resolve(exact(capability, ['rawVideoVersion']) && capability.rawVideoVersion === 1);
+      } catch {
+        resolve(false);
+      }
+    });
+  });
+}
+
 function terminate(child) {
   try {
     child.kill();
@@ -72,6 +90,7 @@ class VoiceSession extends EventEmitter {
     callScoped = false,
     ownerV2 = false,
     privateV1 = false,
+    rawVideo = false,
     privateOrigins,
     spawnChild = spawn,
     handshakeMs = 4000,
@@ -89,6 +108,7 @@ class VoiceSession extends EventEmitter {
     this.privateOrigins = new Set(privateOrigins);
     this.callScoped = callScoped || privateV1;
     this.ownerV2 = ownerV2;
+    this.rawVideo = ownerV2 && rawVideo;
     this.spawnChild = spawnChild;
     this.handshakeMs = handshakeMs;
     this.heartbeatMs = heartbeatMs;
@@ -109,6 +129,7 @@ class VoiceSession extends EventEmitter {
     const args = [epoch, String(process.pid)];
     if (this.privateV1) args.push('--private-v1');
     else if (this.ownerV2) args.push('--owner-v2');
+    if (this.rawVideo) args.push('--windows-mf-video');
     const child = this.spawnChild(this.helper, args, {
       shell: false,
       windowsHide: true,
@@ -158,7 +179,7 @@ class VoiceSession extends EventEmitter {
         return;
       }
       if (frame.epoch !== epoch) return;
-      if (connection.phase === 'hello' && frame.id === 0 && frame.kind === 'hello' && isHello(frame.payload, this.ownerV2, this.privateV1)) {
+      if (connection.phase === 'hello' && frame.id === 0 && frame.kind === 'hello' && isHello(frame.payload, this.ownerV2, this.privateV1, this.rawVideo)) {
         connection.phase = 'ready';
         this.capabilities = Object.freeze(frame.payload.capabilities);
         return;
@@ -296,6 +317,7 @@ class VoiceSession extends EventEmitter {
       const envelope = { v: VERSION, epoch: connection.epoch, id, kind, payload };
       if (kind === 'private-key') frame = encodePrivateKey(envelope);
       else if (kind === 'owner-playout' || kind === 'private-playout') frame = encodePlayout(envelope);
+      else if (kind === 'owner-raw-video-frame') frame = encodeRawVideoFrame(envelope);
       else frame = kind === 'owner-video-frame' ? encodeVideoFrame(envelope) : encode(envelope);
     } catch {
       return Promise.reject(fault('bad-payload'));
@@ -350,10 +372,13 @@ class VoiceSession extends EventEmitter {
         connection.stoppingPlayout = false;
       }
     }
-    if (VIDEO_COMMANDS.includes(kind)) {
+    if (isVideoCommand(kind)) {
       if (!this.ownerV2 || !connection?.joinedOwner) throw fault('not-owner');
-      if (!validVideoPayload(kind, payload)) throw fault('bad-payload');
-      if (Array.from(connection.pending.values()).some(req => VIDEO_COMMANDS.includes(req.kind))) {
+      const raw = RAW_VIDEO_COMMANDS.includes(kind);
+      if (raw && (!this.rawVideo || this.capabilities?.rawVideoVersion !== 1)) throw fault('video-hardware-unavailable');
+      if (kind === 'owner-raw-video-demand' && this.capabilities?.rawVideoDemandVersion !== 1) throw fault('video-hardware-unavailable');
+      if (!(raw ? validRawVideoPayload : validVideoPayload)(kind, payload)) throw fault('bad-payload');
+      if (Array.from(connection.pending.values()).some(req => isVideoCommand(req.kind))) {
         throw fault('too-many-requests');
       }
       return this.send(connection, kind, payload);
@@ -362,7 +387,7 @@ class VoiceSession extends EventEmitter {
     // A blocked pipe must not hold an open mic behind buffered media.
     // On missed acknowledgement the normal timeout kills the owner process.
     if (kind === 'owner-mic' && payload?.enabled === false && (cutoffMs !== undefined || this.privateV1 ||
-        (this.ownerV2 && Array.from(connection?.pending.values() || []).some(req => req.kind === 'owner-playout' || VIDEO_COMMANDS.includes(req.kind))))) {
+        (this.ownerV2 && Array.from(connection?.pending.values() || []).some(req => req.kind === 'owner-playout' || isVideoCommand(req.kind))))) {
       if (!connection) throw fault('helper-unavailable');
       if (connection.pending.size >= MAX_PENDING_REQUESTS) {
         connection.fail('request-timeout', true);
@@ -447,7 +472,7 @@ async function startNativeVoice(options) {
   const helper = findVoiceHelper(options);
   if (!helper) throw fault('helper-unavailable');
   const session = new VoiceSession(helper, { callScoped: options?.callScoped, ownerV2: options?.ownerV2,
-    privateV1: options?.privateV1, privateOrigins: options?.privateOrigins });
+    privateV1: options?.privateV1, privateOrigins: options?.privateOrigins, rawVideo: options?.rawVideo });
   activeSession = session;
   try {
     await session.start();
@@ -471,4 +496,4 @@ function stopNativeVoice() {
   });
 }
 
-module.exports = { findVoiceHelper, probePrivateVoice, startNativeVoice, stopNativeVoice, VoiceSession };
+module.exports = { findVoiceHelper, probePrivateVoice, probeRawVideo, startNativeVoice, stopNativeVoice, VoiceSession };

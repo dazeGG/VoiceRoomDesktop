@@ -168,7 +168,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: dazeGG/VoiceRoom
-          ref: ${{ vars.VOICE_ROOM_NATIVE_INTEROP_REF || '4642ad07f57c60054985b3e9f7a1866d9d800148' }}
+          ref: ${{ vars.VOICE_ROOM_NATIVE_INTEROP_REF || '4e454d9f5f82de29c700db5c7f4192ae63bf5fd2' }}
           path: .native-interop-web
           persist-credentials: false
           # The private call fixture compares against the last supported browser.

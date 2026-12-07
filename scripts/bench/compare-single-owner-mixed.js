@@ -187,7 +187,7 @@ async function main() {
   const sibling = process.env.VR_VOICE_TEST_WEB || path.resolve(__dirname, '../../../VoiceRoom');
   for (const file of [serverExe, nativeExe]) assert.ok(file && path.isAbsolute(file) && fs.statSync(file).isFile());
   const serverVersion = execFileSync(serverExe, ['--version'], { encoding: 'utf8', windowsHide: true }).trim();
-  assert.equal(serverVersion, 'livekit-server version 1.13.11');
+  assert.equal(serverVersion, 'livekit-server version 1.13.11-vr.1');
   const { AccessToken, RoomServiceClient } = createRequire(path.join(sibling, 'package.json'))('livekit-server-sdk');
   const room = 'single-owner-mixed-' + randomUUID();
   const canPublishSources = [1, 2, 3, 4];

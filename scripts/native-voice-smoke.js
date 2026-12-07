@@ -79,7 +79,7 @@ async function main() {
       '-p', `127.0.0.1:${ports.signal}:${ports.signal}/tcp`,
       '-p', `127.0.0.1:${ports.tcp}:${ports.tcp}/tcp`,
       '-p', `127.0.0.1:${ports.udp}:${ports.udp}/udp`,
-      'livekit/livekit-server:v1.13.11', '--dev', '--config-body', config, '--bind', '0.0.0.0',
+      'ghcr.io/dazegg/livekit-server:v1.13.11-vr.1@sha256:637c3df899b897110a93be2fe0eb1efd6dce5c4057cb50ae30fd6613d6277091', '--dev', '--config-body', config, '--bind', '0.0.0.0',
       '--node-ip', '127.0.0.1'
     ]);
     await waitFor(async () => {

@@ -168,7 +168,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: dazeGG/VoiceRoom
-          ref: ${{ vars.VOICE_ROOM_NATIVE_INTEROP_REF || 'a13a0789d40cb4c9cf9425c8247f69621c390042' }}
+          ref: ${{ vars.VOICE_ROOM_NATIVE_INTEROP_REF || 'eb8a0b8a272d0626e1b89474a894de47311d9eaa' }}
           path: .native-interop-web
           persist-credentials: false
           # The private call fixture compares against the last supported browser.
@@ -191,17 +191,51 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npx --no playwright install chromium
 
-      - name: Prepare pinned LiveKit for voice qualification
+      - name: Checkout LiveKit v1.13.11
+        uses: actions/checkout@v4
+        with:
+          repository: livekit/livekit
+          ref: 385aa40f9292fe1db8caad87301e4b285b7c198a
+          path: .native-livekit-source
+          persist-credentials: false
+
+      - name: Set up the pinned LiveKit Go toolchain
+        uses: actions/setup-go@v7
+        with:
+          # Match the Go toolchain in the pinned upstream Dockerfile.
+          go-version: '1.27.3'
+          cache-dependency-path: .native-livekit-source/go.sum
+
+      - name: Build patched LiveKit for voice qualification
+        working-directory: .native-livekit-source
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          GOARCH: amd64
+          GOTOOLCHAIN: local
+        run: |
+          $patch = Join-Path $env:RUNNER_TEMP '0001-pending-tracks-lock.patch'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/dazeGG/VoiceRoom/3d2c589a9dac80cf013d6f9722f209cf1f58c494/config/livekit/patches/0001-pending-tracks-lock.patch' -OutFile $patch
+          git apply $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $versionFile = 'version/version.go'
+          $source = Get-Content -Raw -LiteralPath $versionFile
+          $original = 'const Version = "1.13.11"'
+          if (-not $source.Contains($original)) { throw 'Unexpected LiveKit base version' }
+          $patchedVersion = '1.13.11-vr.1'
+          Set-Content -LiteralPath $versionFile -NoNewline -Encoding utf8NoBOM -Value $source.Replace($original, "const Version = `"$patchedVersion`"")
+          $exe = Join-Path $env:RUNNER_TEMP 'livekit-server.exe'
+          go build -o $exe ./cmd/server
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = & $exe --version
+          if ($LASTEXITCODE -or $version -ne "livekit-server version $patchedVersion") {
+            throw "Unexpected LiveKit build version: $version"
+          }
+          "VR_VOICE_TEST_LIVEKIT=$exe" >> $env:GITHUB_ENV
+
+      - name: Set up voice qualification fixture paths
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'livekit-windows.zip'
-          $directory = Join-Path $env:RUNNER_TEMP 'voice-receive-livekit'
-          Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.13.11/livekit_1.13.11_windows_amd64.zip' -OutFile $archive
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '5d071ea43339f0140d24a66f0b2ff8a7bf6c4d0dceb19b30abca835670213667') {
-            throw 'LiveKit archive SHA-256 mismatch'
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath $directory
-          "VR_VOICE_TEST_LIVEKIT=$((Resolve-Path (Join-Path $directory 'livekit-server.exe')).Path)" >> $env:GITHUB_ENV
           "VR_VOICE_TEST_WEB=$((Resolve-Path .native-interop-web).Path)" >> $env:GITHUB_ENV
           "VR_VOICE_TEST_OWNER_HELPER=$((Resolve-Path native/voice/target/x86_64-pc-windows-msvc/release/voiceroom-voice.exe).Path)" >> $env:GITHUB_ENV
 

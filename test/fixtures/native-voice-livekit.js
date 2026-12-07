@@ -29,7 +29,7 @@ function childProcess(t, exe, args, stdio, env = process.env) {
 
 function startLiveKit(t, exe, port, { advertiseInternalIP = true, rtc = [], report } = {}) {
   const version = execFileSync(exe, ['--version'], { encoding: 'utf8', windowsHide: true }).trim();
-  assert.equal(version, 'livekit-server version 1.13.11', 'fixture must use the deployment pin');
+  assert.equal(version, 'livekit-server version 1.13.11-vr.1', 'fixture must use the deployment pin');
   // Keep the signaling endpoint on loopback. The explicit node IP also rewrites
   // IPv4 ICE candidates, so advertise the original media socket addresses.
   const config = [

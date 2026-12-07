@@ -209,7 +209,7 @@ npm run smoke:win-voice
 
 The test reserves `trial.lock` in the sibling voice lab (or `VRLAB_LAB`),
 binds loopback ports 17990–17992 and starts a temporary `vrlab-p3b-*`
-LiveKit v1.13.11 container. Keep the Windows capture endpoint configuration
+LiveKit v1.13.11-vr.1 container. Keep the Windows capture endpoint configuration
 fixed during the test. The observer subscribes to session creation on every
 active capture endpoint before spawning the helper and checks its PID
 through teardown. The synthetic publisher feeds a tone for checking
@@ -225,7 +225,8 @@ lifecycle step sets `VOICE_ROOM_REQUIRE_NATIVE_VOICE=1` to require it.
 The Windows CI receive integration runs the real helper with a pinned local
 LiveKit server. Build it with
 `node scripts/build-native-voice.js --cargo build --release --locked --features receive-test --bins --examples`,
-set `VR_VOICE_TEST_LIVEKIT` to the LiveKit v1.13.11 Windows server executable
+set `VR_VOICE_TEST_LIVEKIT` to the LiveKit v1.13.11-vr.1 Windows server executable
+built using the pinned source and VoiceRoom patch in [Desktop CI](../.github/workflows/ci.yml),
 and run `node --test test/native-voice-receive.test.js`. This feature is
 excluded from packaged builds. It supplies virtual endpoint snapshots and
 captures mixer diagnostics to verify source admission, gain, a driver timeout with a responsive heartbeat, stalled render

@@ -67,7 +67,7 @@ async function main() {
   const inputFiles = mixed ? [serverExe, helper, worklet, playoutWorklet] : [serverExe, helper, sender, bundle];
   for (const file of inputFiles) assert.ok(file && fs.statSync(file).isFile(), 'Missing benchmark input');
   const serverVersion = execFileSync(serverExe, ['--version'], { encoding: 'utf8', windowsHide: true }).trim();
-  assert.equal(serverVersion, 'livekit-server version 1.13.11');
+  assert.equal(serverVersion, 'livekit-server version 1.13.11-vr.1');
   const config = ['port: ' + port, 'prometheus_port: ' + (port + 3), 'rtc:',
     '  tcp_port: ' + (port + 1), '  udp_port: ' + (port + 2), '  use_external_ip: false',
     ...(mixed ? ['  congestion_control:', '    enabled: false'] : [])].join('\n');

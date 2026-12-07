@@ -17,8 +17,9 @@ const livekit = process.env.VR_VOICE_TEST_LIVEKIT;
 const webRepo = process.env.VR_VOICE_TEST_WEB;
 
 const { connectObserver } = require('./fixtures/native-encrypted-observer');
+const { vp8Keyframe } = require('./fixtures/native-voice-vp8');
 
-test('one native participant forwards Chromium video alongside an encrypted microphone through key rotation and republication', {
+test('one native participant forwards VP8 video to Chromium alongside an encrypted microphone through key rotation and republication', {
   skip: !(livekit && webRepo) && 'set VR_VOICE_TEST_LIVEKIT and VR_VOICE_TEST_WEB to run the interop fixture',
   timeout: 60000
 }, async (t) => {
@@ -84,30 +85,10 @@ test('one native participant forwards Chromium video alongside an encrypted micr
   await Promise.all([listener, stale].map(page => page.waitForFunction(() => window.tone?.() > 0.9)));
   await wire.waitForFunction(() => window.observations.counts[0] >= 15);
   t.diagnostic('Initial encrypted microphone decoded.');
-  // WebCodecs holds the test encoder. Only a compressed VP8 frame crosses
-  // into Rust. Check the decoded pixels and the concurrent microphone.
+  // Only a compressed VP8 frame crosses into Rust. Check the decoded pixels
+  // and the concurrent microphone.
   for (const [kind, expectedSource, channel] of [['camera', 'camera', 0], ['screen', 'screen_share', 1]]) {
-    const keyframe = await listener.evaluate(async channel => {
-      const canvas = new OffscreenCanvas(64, 48);
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = channel === 0 ? '#ff0000' : '#00ff00';
-      ctx.fillRect(0, 0, 64, 48);
-      let payload;
-      const encoder = new VideoEncoder({ output(chunk) {
-        const bytes = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(bytes);
-        payload = Array.from(bytes);
-      }, error(error) { throw error; } });
-      encoder.configure({ codec: 'vp8', width: 64, height: 48, framerate: 10, bitrate: 120000,
-        hardwareAcceleration: 'prefer-software' });
-      const frame = new VideoFrame(canvas, { timestamp: 0 });
-      encoder.encode(frame, { keyFrame: true });
-      frame.close();
-      await encoder.flush();
-      encoder.close();
-      return payload;
-    }, channel);
-    t.diagnostic('Encoded synthetic VP8 ' + kind + ' frame.');
+    const keyframe = Array.from(vp8Keyframe(64, 48, channel));
     assert.match(await request('video ' + JSON.stringify([kind, keyframe])), /^TR_/);
     await listener.waitForFunction(({ expectedSource, channel }) => {
       const video = window.videoPixel?.();

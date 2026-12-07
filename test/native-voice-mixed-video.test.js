@@ -15,6 +15,7 @@ const { VoiceSession } = require('../electron/native/voice');
 const { MAX_VIDEO_BYTES, encodeVideoFrame, isVideoReply, validVideoPayload } = require('../electron/native/voice-mixed-video');
 const { VERSION } = require('../electron/native/voice-frames');
 const { startLiveKit, jwt, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
+const { vp8Keyframe } = require('./fixtures/native-voice-vp8');
 
 const add = { source: 'camera', codec: 'vp8', width: 96, height: 64, maxBitrate: 150_000, maxFramerate: 20 };
 const frame = { sid: 'TR_camera', sequence: 1, timestampUs: 0, width: 96, height: 64, keyframe: true };
@@ -189,33 +190,13 @@ test('regular V2 owner publishes video under per-source SFU grants', {
   assert.equal(needsKey.accepted, false);
   assert.equal(needsKey.requestKeyframe, true);
   for (const [sid, source, channel, width] of [[camera, 'camera', 0, 96], [screen, 'screen_share', 1, 96], [camera, 'camera', 1, 64]]) {
-    const encoded = await page.evaluate(async ({ width, channel }) => {
-      const canvas = new OffscreenCanvas(width, 64);
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = channel === 0 ? '#ff0000' : '#00ff00';
-      ctx.fillRect(0, 0, width, 64);
-      let chunk;
-      const encoder = new VideoEncoder({ output(part) {
-        const bytes = new Uint8Array(part.byteLength);
-        part.copyTo(bytes);
-        chunk = Array.from(bytes);
-      }, error(e) { throw e; } });
-      encoder.configure({ codec: 'vp8', width, height: 64, bitrate: 150000, framerate: 20,
-        hardwareAcceleration: 'prefer-software' });
-      const videoFrame = new VideoFrame(canvas, { timestamp: 0 });
-      encoder.encode(videoFrame, { keyFrame: true });
-      videoFrame.close();
-      await encoder.flush();
-      encoder.close();
-      return chunk;
-    }, { width, channel });
-    t.diagnostic('Encoded synthetic VP8 ' + source + ' frame at width ' + width + '.');
+    const bytes = vp8Keyframe(width, 64, channel);
     let sequence = width === 64 ? 501 : 2;
     const end = performance.now() + 10000;
     let visible = false;
     while (!visible && performance.now() < end) {
       const reply = await session.request('owner-video-frame', { sid, sequence, timestampUs: sequence * 50000,
-        width, height: 64, keyframe: true, bytes: Uint8Array.from(encoded) });
+        width, height: 64, keyframe: true, bytes });
       assert.equal(typeof reply.requestKeyframe, 'boolean');
       sequence++;
       await delay(50);

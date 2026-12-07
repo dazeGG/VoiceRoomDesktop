@@ -18,7 +18,6 @@ const spki = new X509Certificate(cert).publicKey.export({ type: 'spki', format: 
 app.commandLine.appendSwitch('ignore-certificate-errors-spki-list', createHash('sha256').update(spki).digest('base64'));
 app.commandLine.appendSwitch('disable-audio-input');
 app.commandLine.appendSwitch('disable-audio-output');
-app.disableHardwareAcceleration();
 
 async function waitFor(fn, label) {
   const end = Date.now() + 12000;
@@ -116,6 +115,7 @@ async function run() {
     // read-only canvas capture in this scratch test process, no physical camera.
     views.sort((a,b) => a.id - b.id);
     await Promise.all(views.map((view, index) => {
+      view.backgroundThrottling = false;
       const events = [];
       hostEvents.set(roles[index], events);
       view.on('render-process-gone', (_event, details) => events.push({ event: 'renderProcessGone', reason: details.reason }));

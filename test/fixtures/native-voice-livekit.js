@@ -27,21 +27,24 @@ function childProcess(t, exe, args, stdio, env = process.env) {
   return child;
 }
 
-function startLiveKit(t, exe, port) {
+function startLiveKit(t, exe, port, { advertiseInternalIP = true, rtc = [], report } = {}) {
   const version = execFileSync(exe, ['--version'], { encoding: 'utf8', windowsHide: true }).trim();
   assert.equal(version, 'livekit-server version 1.13.11', 'fixture must use the deployment pin');
-  // The signaling bind does not configure ICE. Add a loopback UDP socket for
-  // Chromium while keeping the native helper's existing interface bindings.
+  // Keep the signaling endpoint on loopback. The explicit node IP also rewrites
+  // IPv4 ICE candidates, so advertise the original media socket addresses.
   const config = [
     'port: ' + port,
     'rtc:',
     '  tcp_port: ' + (port + 1),
     '  udp_port: ' + (port + 2),
     '  use_external_ip: false',
-    '  enable_loopback_candidate: true'
+    '  enable_loopback_candidate: true',
+    '  advertise_internal_ip: ' + advertiseInternalIP,
+    ...rtc.map(line => '  ' + line)
   ].join('\n');
-  return childProcess(t, exe, ['--dev', '--config-body', config, '--bind', '127.0.0.1', '--node-ip', '127.0.0.1'],
-    ['ignore', 'ignore', 'ignore']);
+  const args = ['--dev', '--config-body', config, '--bind', '127.0.0.1', '--node-ip', '127.0.0.1'];
+  report?.({ version, args });
+  return childProcess(t, exe, args, ['ignore', 'ignore', report ? 'pipe' : 'ignore']);
 }
 
 module.exports = { childProcess, jwt, startLiveKit, LOOPBACK_ICE_ARG };

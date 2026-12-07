@@ -255,6 +255,9 @@ jobs:
         working-directory: .native-interop-web/apps/api
         shell: pwsh
         env:
+          # The pinned API fixtures start their own SFUs with an explicit loopback node IP.
+          LIVEKIT_RTC_ADVERTISE_INTERNAL_IP: 'true'
+          LIVEKIT_RTC_ENABLE_LOOPBACK_CANDIDATE: 'true'
           VR_PRIVATE_ADMITTED_ELECTRON: '1'
           VR_VOICE_TEST_PRIVATE_DESKTOP: ${{ github.workspace }}
           TEST_DATABASE_URL: postgres://postgres:root@127.0.0.1:5432/postgres

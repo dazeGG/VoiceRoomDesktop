@@ -18,6 +18,7 @@ const { findVoiceHelper, startNativeVoice, VoiceSession } = require('../electron
 const { createVoiceQuitHandler } = require('../electron/native/voice-ipc');
 
 const helper = findVoiceHelper();
+const receiveTestHelper = process.env.VR_VOICE_TEST_RECEIVE_HELPER;
 const windowsOnly = { skip: !helper && 'Windows x64 native helper is not built', timeout: 12000 };
 const epoch = 'test-epoch';
 const fixture = path.join(__dirname, 'fixtures', 'native-voice-child.js');
@@ -61,8 +62,7 @@ function connect(t, parentPid = process.pid, env = process.env, executable = hel
 }
 
 function connectToSignalling(t, env = process.env) {
-  const synthetic = process.env.VR_VOICE_TEST_RECEIVE_HELPER;
-  if (!synthetic) return connect(t, process.pid, env);
+  if (!receiveTestHelper) return connect(t, process.pid, env);
   const dir = mkdtempSync(path.join(tmpdir(), 'vr-signalling-output-'));
   const endpoints = path.join(dir, 'endpoints.json');
   writeFileSync(endpoints, JSON.stringify([{ id: 'test-output:default', name: 'Virtual output', isDefault: true }]));
@@ -72,7 +72,7 @@ function connectToSignalling(t, env = process.env) {
   });
   return connect(t, process.pid, {
     ...env, VR_VOICE_TEST_ENDPOINTS: endpoints, VR_VOICE_TEST_VIRTUAL_OUTPUTS: '1'
-  }, synthetic);
+  }, receiveTestHelper);
 }
 
 async function handshake(link) {
@@ -334,7 +334,9 @@ test('failed native voice join emits fixed error without logging credentials', {
   // can reject even earlier. Every failure must keep both credentials private.
   assert.equal(reply.kind, 'error');
   assert.equal(reply.payload.command, 'join');
-  assert.ok(['join-failed', 'join-timeout', 'device-unavailable'].includes(reply.payload.code), reply.payload.code);
+  const expected = ['join-failed', 'join-timeout'];
+  if (!receiveTestHelper) expected.push('device-unavailable');
+  assert.ok(expected.includes(reply.payload.code), reply.payload.code);
   link.child.stdin.end();
   await link.exit;
   const output = Buffer.concat([...stdout, ...stderr]).toString();
@@ -409,7 +411,7 @@ for (const viaProxy of [false, true]) {
       link.child.stdin.end();
       assert.deepEqual(await link.exit, [0, null]);
       // Hosted Windows runners without an output endpoint fail before signalling.
-      if (reply.payload.code === 'device-unavailable') return t.skip('No Windows audio output endpoint');
+      if (!receiveTestHelper && reply.payload.code === 'device-unavailable') return t.skip('No Windows audio output endpoint');
       assert.equal(reply.kind, 'error');
       assert.ok(upgrades.some((pathname) => /^\/rtc(?:\/v1)?$/.test(pathname)),
         `No LiveKit WebSocket upgrade reached the TLS server (${reply.payload.code})`);

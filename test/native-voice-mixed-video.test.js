@@ -14,7 +14,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { VoiceSession } = require('../electron/native/voice');
 const { MAX_VIDEO_BYTES, encodeVideoFrame, isVideoReply, validVideoPayload } = require('../electron/native/voice-mixed-video');
 const { VERSION } = require('../electron/native/voice-frames');
-const { startLiveKit, jwt } = require('./fixtures/native-voice-livekit');
+const { startLiveKit, jwt, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
 const add = { source: 'camera', codec: 'vp8', width: 96, height: 64, maxBitrate: 150_000, maxFramerate: 20 };
 const frame = { sid: 'TR_camera', sequence: 1, timestampUs: 0, width: 96, height: 64, keyframe: true };
@@ -129,7 +129,7 @@ test('regular V2 owner publishes video under per-source SFU grants', {
   await once(site, 'listening');
   t.after(() => { site.closeAllConnections(); site.close(); });
   const browser = await fromWeb('playwright').chromium.launch({ executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
-    args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+    args: [LOOPBACK_ICE_ARG, '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto('http://127.0.0.1:' + site.address().port);

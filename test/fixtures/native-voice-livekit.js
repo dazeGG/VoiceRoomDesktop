@@ -5,6 +5,8 @@ const { execFileSync, spawn } = require('node:child_process');
 const { createHmac } = require('node:crypto');
 const { once } = require('node:events');
 
+const LOOPBACK_ICE_ARG = '--allow-loopback-in-peer-connection';
+
 // Credentials work only on the private --dev server started by the tests.
 function jwt(room, identity, publish, lifetimeSeconds = 180) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -28,10 +30,18 @@ function childProcess(t, exe, args, stdio, env = process.env) {
 function startLiveKit(t, exe, port) {
   const version = execFileSync(exe, ['--version'], { encoding: 'utf8', windowsHide: true }).trim();
   assert.equal(version, 'livekit-server version 1.13.11', 'fixture must use the deployment pin');
-  const config = ['port: ' + port, 'rtc:', '  tcp_port: ' + (port + 1), '  udp_port: ' + (port + 2),
-    '  use_external_ip: false'].join('\n');
+  // The signaling bind does not configure ICE. Add a loopback UDP socket for
+  // Chromium while keeping the native helper's existing interface bindings.
+  const config = [
+    'port: ' + port,
+    'rtc:',
+    '  tcp_port: ' + (port + 1),
+    '  udp_port: ' + (port + 2),
+    '  use_external_ip: false',
+    '  enable_loopback_candidate: true'
+  ].join('\n');
   return childProcess(t, exe, ['--dev', '--config-body', config, '--bind', '127.0.0.1', '--node-ip', '127.0.0.1'],
     ['ignore', 'ignore', 'ignore']);
 }
 
-module.exports = { childProcess, jwt, startLiveKit };
+module.exports = { childProcess, jwt, startLiveKit, LOOPBACK_ICE_ARG };

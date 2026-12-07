@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
+const { createSocket } = require('node:dgram');
 const { once } = require('node:events');
 const { readFileSync } = require('node:fs');
 const { createServer } = require('node:http');
@@ -10,7 +11,7 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
-const { childProcess, jwt, startLiveKit } = require('./fixtures/native-voice-livekit');
+const { childProcess, jwt, startLiveKit, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
 const livekit = process.env.VR_VOICE_TEST_LIVEKIT;
 const webRepo = process.env.VR_VOICE_TEST_WEB;
@@ -46,10 +47,18 @@ test('one native participant forwards Chromium video alongside an encrypted micr
     assert.ok(performance.now() < deadline, 'test SFU did not start');
     await delay(50);
   }
+  const loopback = createSocket('udp4');
+  try {
+    const listening = once(loopback, 'listening');
+    loopback.bind(port + 2, '127.0.0.1');
+    await assert.rejects(listening, { code: 'EADDRINUSE' }, 'SFU must bind its advertised loopback ICE port');
+  } finally {
+    loopback.close();
+  }
   const room = 'native-encryption-' + randomUUID();
   const keys = [Array.from(randomBytes(32)), Array.from(randomBytes(32))];
   const browser = await chromium.launch({ executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
-    args: ['--use-fake-device-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+    args: [LOOPBACK_ICE_ARG, '--use-fake-device-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
   t.after(() => browser.close());
   async function observer(identity, inspectFrames) {
     const page = await browser.newPage();

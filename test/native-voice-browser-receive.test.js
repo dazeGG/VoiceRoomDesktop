@@ -14,7 +14,7 @@ const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createNativeVoiceIpc } = require('../electron/native/voice-ipc');
 const { VoiceSession } = require('../electron/native/voice');
-const { childProcess, jwt, startLiveKit } = require('./fixtures/native-voice-livekit');
+const { childProcess, jwt, startLiveKit, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
 const livekit = process.env.VR_VOICE_TEST_LIVEKIT;
 const webRepo = process.env.VR_VOICE_TEST_WEB;
@@ -62,7 +62,7 @@ test('an output outage restores an active Chromium microphone playback element w
   const endpoints = path.join(work, 'outputs.json');
   writeFileSync(endpoints, JSON.stringify([{ id: 'test-output:healthy', name: 'Lab', isDefault: true }]));
   const browser = await chromium.launch({ executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
-    args: ['--use-fake-device-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+    args: [LOOPBACK_ICE_ARG, '--use-fake-device-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
   const errors = [];

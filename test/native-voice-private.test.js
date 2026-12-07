@@ -14,7 +14,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { VoiceSession } = require('../electron/native/voice');
 const { startNativeCallAgreement } = require('../electron/native/private-agreement.cjs');
 const { isPrivateCommand, isPrivateSnapshot } = require('../electron/native/voice-private');
-const { jwt, startLiveKit } = require('./fixtures/native-voice-livekit');
+const { jwt, startLiveKit, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
 const hex = () => randomBytes(16).toString('hex');
 const seat = () => 'c-' + hex();
@@ -301,7 +301,9 @@ test('private helper and browser derive matching emoji and decode each other on 
   site.listen(httpPort, '127.0.0.1');
   await once(site, 'listening');
   t.after(() => { site.closeAllConnections(); site.close(); });
-  const chromium = await fromWeb('playwright').chromium.launch({ args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+  const chromium = await fromWeb('playwright').chromium.launch({
+    args: [LOOPBACK_ICE_ARG, '--mute-audio', '--autoplay-policy=no-user-gesture-required']
+  });
   t.after(() => chromium.close());
   const wire = await chromium.newPage();
   await wire.goto(origin + '/wire');
@@ -469,7 +471,9 @@ test('a fresh private helper and canonical seat rejoin the original browser peer
   site.listen(19634, '127.0.0.1');
   await once(site, 'listening');
   t.after(() => { site.closeAllConnections(); site.close(); });
-  const chromium = await fromWeb('playwright').chromium.launch({ args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+  const chromium = await fromWeb('playwright').chromium.launch({
+    args: [LOOPBACK_ICE_ARG, '--mute-audio', '--autoplay-policy=no-user-gesture-required']
+  });
   t.after(() => chromium.close());
   const callId = randomUUID(), room = 'private-' + callId, browserIdentity = seat();
   const seats = [seat(), seat()];
@@ -540,7 +544,9 @@ test('private helper omits an ordinary clear microphone from its authenticated p
   await writeFile(inputs, '[]');
   const callId = randomUUID(), room = 'private-' + callId, a = seat(), b = seat();
   const native = await startPeer(t, admission(url, room, callId, a, b), endpoints, inputs, 620);
-  const chromium = await fromWeb('playwright').chromium.launch({ args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+  const chromium = await fromWeb('playwright').chromium.launch({
+    args: [LOOPBACK_ICE_ARG, '--mute-audio', '--autoplay-policy=no-user-gesture-required']
+  });
   t.after(() => chromium.close());
   const page = await chromium.newPage();
   const origin = 'http://127.0.0.1:19654/';

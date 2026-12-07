@@ -14,7 +14,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { createNativeVoiceIpc } = require('../electron/native/voice-ipc');
 const { VoiceSession } = require('../electron/native/voice');
 const { writeMicFixture } = require('../scripts/bench/duplex-observer');
-const { startLiveKit } = require('./fixtures/native-voice-livekit');
+const { startLiveKit, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
 const {
   VR_VOICE_TEST_WEB: web,
@@ -121,6 +121,7 @@ test(
     const browser = await chromium.launch({
       executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
       args: [
+        LOOPBACK_ICE_ARG,
         '--use-fake-device-for-media-stream',
         '--use-fake-ui-for-media-stream',
         '--use-file-for-fake-audio-capture=' + wav,

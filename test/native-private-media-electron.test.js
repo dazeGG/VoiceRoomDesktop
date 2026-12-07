@@ -10,7 +10,7 @@ const path = require('node:path');
 const net = require('node:net');
 const tls = require('node:tls');
 const { setTimeout: delay } = require('node:timers/promises');
-const { startLiveKit, childProcess } = require('./fixtures/native-voice-livekit');
+const { startLiveKit, childProcess, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
 test('packaged Electron installs actual sender and receiver transforms and renders a sanctioned private child', {
   timeout: 35000,
@@ -53,7 +53,8 @@ test('packaged Electron installs actual sender and receiver transforms and rende
   delete env.ELECTRON_RUN_AS_NODE;
   const profile = mkdtempSync(path.join(tmpdir(), 'vr-private-media-'));
   const child = childProcess(t, path.join(__dirname,'../node_modules/electron/dist/electron.exe'),
-    ['--user-data-dir=' + profile, path.join(__dirname,'fixtures/private-media-host-electron.cjs')], ['ignore','pipe','pipe'], env);
+    [LOOPBACK_ICE_ARG, '--mute-audio', '--user-data-dir=' + profile, path.join(__dirname,'fixtures/private-media-host-electron.cjs')],
+    ['ignore','pipe','pipe'], env);
   t.after(() => rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   let output='';
   child.stdout.on('data', chunk => {output+=chunk;});

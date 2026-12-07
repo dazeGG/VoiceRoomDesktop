@@ -75,7 +75,14 @@ test(
       define: { 'process.env.NODE_ENV': '"production"' },
     });
     const dir = mkdtempSync(path.join(tmpdir(), 'vr-owner-entry-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    let stopHelper;
+    t.after(async () => {
+      try {
+        await stopHelper?.();
+      } finally {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+      }
+    });
     const executable = path.join(dir, 'voiceroom-voice.exe');
     copyFileSync(helper, executable);
     const wav = path.join(dir, 'mic.wav');
@@ -125,6 +132,7 @@ test(
         '--use-fake-device-for-media-stream',
         '--use-fake-ui-for-media-stream',
         '--use-file-for-fake-audio-capture=' + wav,
+        '--disable-audio-output',
         '--mute-audio',
         '--autoplay-policy=no-user-gesture-required',
       ],
@@ -225,7 +233,7 @@ test(
     });
     ipc.configure();
     ipc.attachWindow(win);
-    t.after(() => ipc.stopForQuit());
+    stopHelper = () => ipc.stopForQuit();
     const invoke = async (name, ...args) => {
       if (name === 'owner-playout') args[0].pcm = Int16Array.from(args[0].pcm);
       const result = await channels.get('desktop-native-voice:' + name)(
@@ -236,11 +244,14 @@ test(
         if (result.ok) acceptedPlayout++;
         else t.diagnostic('native playout rejected ' + JSON.stringify(result));
       }
+      if (['owner-start', 'owner-arm', 'owner-processing'].includes(name) && result?.ok === false)
+        t.diagnostic('native ' + name + ' rejected: ' + result.code);
       return result;
     };
     await page.exposeFunction('fixtureIpc', invoke);
     await page.exposeFunction('fixtureMediaOpen', () => {
       assert.equal(fenced, true, 'browser capture before SFU fence');
+      assert.ok(child.exitCode !== null || child.signalCode !== null, 'helper still alive at browser capture');
     });
     const sourceCodes = {
       camera: TrackSource.CAMERA,
@@ -250,6 +261,7 @@ test(
     const grants = new Set();
     const retiredMedia = [];
     let media;
+    let operationId = null;
     let revision = 1;
     const publishMapping = (owner) =>
       page.evaluate((payload) => window.ownerEntry.mapping(payload), {
@@ -274,7 +286,7 @@ test(
       });
     // The test supplies HTTP receipts and realtime roster membership. All SFU grants, track
     // publication, permission changes and participant retirement go through the running SFU.
-    await page.exposeFunction('fixtureLease', async (action, request) => {
+    const handleLease = async (action, request) => {
       t.diagnostic('fixture lease ' + action);
       if (action === 'budget') {
         assert.ok(['camera', 'screen'].includes(request.kind));
@@ -283,9 +295,20 @@ test(
       }
       if (action === 'browser') {
         assert.ok(fenced);
+        assert.ok(child.exitCode !== null || child.signalCode !== null, 'helper still alive at browser admission');
         return { ok: true, url, token: token(room, self) };
       }
-      if (action === 'admit')
+      if (action === 'status') {
+        return {
+          version: 2,
+          ok: true,
+          operationId,
+          leaseId: operationId && leaseId,
+          phase: fenced ? 'retired' : activated ? 'active' : operationId ? 'ready' : 'none',
+        };
+      }
+      if (action === 'admit') {
+        operationId = request.operationId;
         return {
           version: 2,
           ok: true,
@@ -299,6 +322,7 @@ test(
           expiresAt: Date.now() + 59000,
           ttlSeconds: 59,
         };
+      }
       assert.equal(request.leaseId, leaseId);
       if (action === 'media-admit') {
         assert.equal(media, undefined, 'replacement cannot admit before the previous child is retired');
@@ -376,7 +400,6 @@ test(
         activated = true;
         await publishMapping(true);
       } else if (action === 'legacy') {
-        assert.ok(child.exitCode !== null || child.signalCode !== null, 'helper still alive at fallback');
         if ((await admin.listParticipants(room)).some((p) => p.identity === identity))
           await admin.removeParticipant(room, identity);
         await until(
@@ -387,6 +410,12 @@ test(
         await publishMapping(false);
       } else assert.equal(action, 'renew');
       return { ok: true, version: 2, leaseId, expiresAt: Date.now() + 59000 };
+    };
+    await page.exposeFunction('fixtureLease', (action, request) => {
+      return handleLease(action, request).catch(error => {
+        t.diagnostic('fixture lease ' + action + ' failed: ' + error.message);
+        throw error;
+      });
     });
     await Promise.all([page.goto(origin), listener.goto(origin)]);
     const sid = await listener.evaluate((args) => window.ownerEntry.observe(args), {

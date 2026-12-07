@@ -211,6 +211,7 @@ window.ownerEntry = {
           requestLiveKitToken: () => window.fixtureLease('browser'),
           nativeOwner: {
             admit: (req) => window.fixtureLease('admit', req),
+            status: (req) => window.fixtureLease('status', req),
             lease: (action, req) => window.fixtureLease(action, req),
             media: {
               admit: (req) => window.fixtureLease('media-admit', req),

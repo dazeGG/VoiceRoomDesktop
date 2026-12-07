@@ -214,6 +214,7 @@ jobs:
           node test/fixtures/native-voice-ice-probe.js
 
       - name: Verify the native voice helpers, encrypted agreement and Chromium handoff
+        timeout-minutes: 18
         shell: pwsh
         env:
           VR_VOICE_TEST_PTT_PAIRS: '50'

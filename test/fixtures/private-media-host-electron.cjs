@@ -16,6 +16,9 @@ const { createPrivateMediaHost } = require(path.join(runtime, 'electron/native/v
 const cert = readFileSync(path.join(__dirname, 'native-voice-tls-loopback-cert.pem'));
 const spki = new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' });
 app.commandLine.appendSwitch('ignore-certificate-errors-spki-list', createHash('sha256').update(spki).digest('base64'));
+app.commandLine.appendSwitch('disable-audio-input');
+app.commandLine.appendSwitch('disable-audio-output');
+app.disableHardwareAcceleration();
 
 async function waitFor(fn, label) {
   const end = Date.now() + 12000;
@@ -27,15 +30,25 @@ async function waitFor(fn, label) {
 }
 
 function syntheticCamera(view) {
+  view.backgroundThrottling = false;
   return view.executeJavaScript(`navigator.mediaDevices.getUserMedia = async () => {
     window.fixtureCameraOpened = true;
     const canvas = document.createElement('canvas');
     canvas.width = 640; canvas.height = 360;
     const ctx = canvas.getContext('2d');
-    function draw() { ctx.fillStyle = '#e7242c'; ctx.fillRect(0,0,640,360); requestAnimationFrame(draw); }
-    draw();
-    const stream = canvas.captureStream(24);
-    stream.getVideoTracks()[0].addEventListener('ended', () => {
+    const stream = canvas.captureStream(0);
+    const [track] = stream.getVideoTracks();
+    let frame = 0;
+    const timer = setInterval(() => {
+      if (track.readyState === 'ended') {
+        clearInterval(timer);
+        return;
+      }
+      ctx.fillStyle = frame++ % 2 ? '#e7242c' : '#f52c34';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      track.requestFrame();
+    }, 40);
+    track.addEventListener('ended', () => {
       globalThis.fixtureMediaEvents?.push({ event: 'captureEnded', at: performance.now() });
     });
     return stream;
@@ -43,6 +56,7 @@ function syntheticCamera(view) {
 }
 
 function decodedCamera(view) {
+  view.backgroundThrottling = false;
   return view.executeJavaScript(`(() => {
     const video = document.querySelector('video');
     if (!video?.videoWidth) return false;
@@ -170,7 +184,16 @@ async function run() {
     const diagnostics = await Promise.all(views.map(async (view, index) => {
       const role = roles[index];
       const media = view.isDestroyed() ? null : await Promise.race([
-        view.executeJavaScript('globalThis.fixtureMediaEvents').catch(() => null),
+        view.executeJavaScript(`({
+          events: globalThis.fixtureMediaEvents,
+          visibility: document.visibilityState,
+          video: Array.from(document.querySelectorAll('video'), element => ({
+            width: element.videoWidth, height: element.videoHeight,
+            paused: element.paused, readyState: element.readyState,
+            frames: element.getVideoPlaybackQuality().totalVideoFrames,
+            trackMuted: element.srcObject?.getVideoTracks()[0]?.muted
+          }))
+        })`).catch(() => null),
         delay(750, null, { ref: false })
       ]);
       const clock = playoutClocks.get(role);

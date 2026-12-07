@@ -168,7 +168,8 @@ pub async fn video(video: RawVideo, origin: tokio::time::Instant) -> Result<(), 
     };
     let mut tick = interval(Duration::from_secs_f64(1. / f64::from(profile.fps)));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    for frame in 0_u64.. {
+    let mut frame = 0_u64;
+    loop {
         tick.tick().await;
         let mut buffer = I420Buffer::new(profile.width, profile.height);
         let mut planes = buffer.data_mut();
@@ -198,7 +199,7 @@ pub async fn video(video: RawVideo, origin: tokio::time::Instant) -> Result<(), 
             &mut planes,
             (width, height),
             (
-                (frame * 7 % width as u64) as i64,
+                (frame.wrapping_mul(7) % width as u64) as i64,
                 height / 2,
                 width / 10,
                 height / 12,
@@ -206,6 +207,6 @@ pub async fn video(video: RawVideo, origin: tokio::time::Instant) -> Result<(), 
             [235, 128, 128],
         );
         video.capture(buffer, origin.elapsed().as_micros() as i64 + 1);
+        frame = frame.wrapping_add(1);
     }
-    Ok(())
 }

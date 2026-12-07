@@ -42,7 +42,7 @@ test('raw camera demand belongs to a scoped owner and requires explicit per-trac
 });
 
 test('ordinary Electron capture supplies usable camera and screen frames to the native publisher', {
-  skip: !(process.platform === 'win32' && webRepo && testHardwareVideo) && 'requires the experimental Windows/web checkout'
+  skip: !(process.platform === 'win32' && webRepo) && 'requires the Windows/web checkout'
 }, t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'vr-raw-video-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));

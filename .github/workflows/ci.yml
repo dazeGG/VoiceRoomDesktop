@@ -229,7 +229,7 @@ jobs:
           )
           node --test --test-reporter=tap --test-concurrency=1 @suites | Tee-Object -Variable results
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $unexpectedSkips = $results -match '^\s*ok \d+ .* # SKIP' -notmatch '# SKIP set VR_VOICE_TEST_WASAPI_OUTPUT '
+          $unexpectedSkips = $results -match '^\s*ok \d+ .* # SKIP' -notmatch '# SKIP (set VR_VOICE_TEST_WASAPI_OUTPUT |requires an experimental Windows build and a hardware H\.264 encoder$)'
           if ($unexpectedSkips) { throw "Required helper tests skipped: $unexpectedSkips" }
 
       - name: Verify authenticated ordinary and private media handoff with PostgreSQL

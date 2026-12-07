@@ -1,12 +1,7 @@
 //! Reports capture-session creation for the Windows integration smoke.
-#[cfg(windows)]
-extern "C" {
-    fn voice_smoke_watch_capture() -> bool;
-}
-
 fn main() {
     #[cfg(windows)]
-    if unsafe { voice_smoke_watch_capture() } {
+    if voiceroom_voice::watch_capture_sessions() {
         return;
     }
     eprintln!("capture observer failed");

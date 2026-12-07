@@ -273,6 +273,13 @@ test('native owner opens only the selected input after activation and stops its 
   await admin.updateParticipant(room, thirdId, { permission: { canSubscribe: true,
     canPublish: true, canPublishData: false, canPublishSources: [2] } });
   assert.deepEqual((await raw.command('owner-arm', {})).data, { armed: true });
+  // The arm receipt confirms the publication, while the publisher SDP answer
+  // arrives asynchronously. Wait for the negotiated codec before sending RTP.
+  const negotiationDeadline = performance.now() + 4000;
+  while (!(await raw.command('test-owner-tx', {})).data?.formats.length) {
+    assert.ok(performance.now() < negotiationDeadline, 'native microphone codec did not negotiate before capture');
+    await delay(50);
+  }
   assert.deepEqual((await raw.command('owner-mic', { enabled: true, inputDevice: 'test-input:noise' })).data, { enabled: true });
   await page.waitForFunction(id => window.publisher === id && !window.publication.isMuted && window.rms() > 0.02, thirdId);
   t.diagnostic('Native suppression-off stationary input RMS ' + await page.evaluate(() => window.rms()));

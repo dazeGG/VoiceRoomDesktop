@@ -62,7 +62,7 @@ test(
     assert.ok(Number.isInteger(pairs) && pairs >= 1 && pairs <= 50, 'expected 1 to 50 PTT pairs');
     const resolve = createRequire(path.resolve(web, 'package.json'));
     const { chromium } = resolve('playwright');
-    const { RoomServiceClient, ServerError, TrackSource } = resolve('livekit-server-sdk');
+    const { RoomServiceClient, TrackSource } = resolve('livekit-server-sdk');
     const app = await resolve('esbuild').build({
       stdin: {
         contents: readFileSync(path.join(__dirname, 'fixtures/native-voice-owner-entry.mjs'), 'utf8'),
@@ -126,20 +126,16 @@ test(
       leaseId = randomUUID();
     const identity = self + '#owner.' + leaseId.replaceAll('-', '');
     async function retireParticipant(participantIdentity, label) {
+      const absent = async () =>
+        !(await admin.listParticipants(room)).some((member) => member.identity === participantIdentity);
       try {
         await admin.removeParticipant(room, participantIdentity);
       } catch (error) {
-        const alreadyAbsent =
-          error instanceof ServerError &&
-          error.status === 404 &&
-          error.code === 'not_found' &&
-          error.message === 'participant does not exist';
-        if (!alreadyAbsent) throw error;
+        // The participant can disconnect before the SFU can acknowledge the request.
+        if (await absent()) return;
+        throw error;
       }
-      await until(
-        async () => !(await admin.listParticipants(room)).some((member) => member.identity === participantIdentity),
-        label,
-      );
+      await until(absent, label);
     }
     const browser = await chromium.launch({
       executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,

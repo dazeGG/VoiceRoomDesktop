@@ -87,11 +87,23 @@ function helperControl(t, dir, { echo = false, aecDisabled = false, renderDelay 
   return { waitFrame, command, exit, echoTiming, forwardedDelay };
 }
 
-async function ownerLab(t, port, { browserPage = true } = {}) {
+async function ownerLab(t, port, { browserPage = true, reportPublisher = false } = {}) {
   const fromWeb = createRequire(path.resolve(webRepo, 'package.json'));
   const { RoomServiceClient } = fromWeb('livekit-server-sdk');
   const url = 'ws://127.0.0.1:' + port, http = 'http://127.0.0.1:' + port;
-  const server = startLiveKit(t, livekit, port);
+  const server = startLiveKit(t, livekit, port, { report: reportPublisher ? () => {} : undefined });
+  if (reportPublisher) createInterface({ input: server.stderr }).on('line', line => {
+    const [, event, json] = /\t(received offer|sending answer|pending track added|media track received|track published)\t(\{.*\})$/.exec(line) || [];
+    if (!json) return;
+    let data;
+    try { data = JSON.parse(json); } catch { return; }
+    if (!data.participant?.startsWith('speaker03#owner.')) return;
+    const sdp = data.offer?.sdp ?? data.answer?.sdp;
+    const audio = sdp?.split(/\r?\nm=/).slice(1).filter(section => section.startsWith('audio '))
+      .filter(section => /\r?\na=msid:/.test(section) || (data.answer && /\r?\na=recvonly/.test(section)))
+      .map(section => section.split(/\r?\n/).filter(item => /^a=(?:mid:|msid:|rtpmap:|fmtp:|sendonly$|recvonly$|sendrecv$|inactive$)/.test(item)));
+    t.diagnostic('Native publisher ' + JSON.stringify({ event, offerId: data.offerId, answerId: data.answerId, audio }));
+  });
   const started = Date.now();
   while (!(await fetch(http).then(r => r.ok, () => false))) {
     assert.equal(server.exitCode, null);
@@ -115,7 +127,8 @@ async function ownerLab(t, port, { browserPage = true } = {}) {
   await once(site, 'listening');
   t.after(() => { site.closeAllConnections(); site.close(); });
   const browser = await chromium.launch({ executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
-    args: [LOOPBACK_ICE_ARG, '--use-fake-device-for-media-stream', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+    args: [LOOPBACK_ICE_ARG, '--use-fake-device-for-media-stream', '--disable-audio-output', '--mute-audio',
+      '--autoplay-policy=no-user-gesture-required'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto('http://127.0.0.1:' + site.address().port);
@@ -126,7 +139,7 @@ async function ownerLab(t, port, { browserPage = true } = {}) {
 test('native owner opens only the selected input after activation and stops its real WebRTC device source on mute', {
   timeout: 80000, skip: !(livekit && webRepo && helper) && 'requires pinned livekit, web repo and receive-test helper'
 }, async t => {
-  const { dir, admin, room, url, page } = await ownerLab(t, 19380);
+  const { dir, admin, room, url, page } = await ownerLab(t, 19380, { reportPublisher: true });
   const identity = 'speaker01#owner.' + randomUUID().replaceAll('-', '');
   const control = helperControl(t, dir);
   assert.equal((await control.waitFrame(f => f.kind === 'hello')).payload.capabilities.ownerVersion, 2);
@@ -276,10 +289,12 @@ test('native owner opens only the selected input after activation and stops its 
   // The arm receipt confirms the publication, while the publisher SDP answer
   // arrives asynchronously. Wait for the negotiated codec before sending RTP.
   const negotiationDeadline = performance.now() + 4000;
-  while (!(await raw.command('test-owner-tx', {})).data?.formats.length) {
+  let preCaptureTx;
+  while (!(preCaptureTx = (await raw.command('test-owner-tx', {})).data)?.formats.length) {
     assert.ok(performance.now() < negotiationDeadline, 'native microphone codec did not negotiate before capture');
     await delay(50);
   }
+  t.diagnostic('Native owner RTP before capture ' + JSON.stringify(preCaptureTx));
   assert.deepEqual((await raw.command('owner-mic', { enabled: true, inputDevice: 'test-input:noise' })).data, { enabled: true });
   await page.waitForFunction(id => window.publisher === id && !window.publication.isMuted && window.rms() > 0.02, thirdId);
   t.diagnostic('Native suppression-off stationary input RMS ' + await page.evaluate(() => window.rms()));

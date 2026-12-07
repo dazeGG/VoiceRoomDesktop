@@ -4,10 +4,11 @@ const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { once } = require('node:events');
-const { readFileSync } = require('node:fs');
+const { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
+const { tmpdir } = require('node:os');
 const { PassThrough } = require('node:stream');
 const path = require('node:path');
 const test = require('node:test');
@@ -41,8 +42,8 @@ function filterFrames(child, filter) {
   return child;
 }
 
-function connect(t, parentPid = process.pid, env = process.env) {
-  const child = spawn(helper, [epoch, String(parentPid)], { windowsHide: true, env });
+function connect(t, parentPid = process.pid, env = process.env, executable = helper) {
+  const child = spawn(executable, [epoch, String(parentPid)], { windowsHide: true, env });
   t.after(() => child.kill());
   const frames = [];
   const waiting = [];
@@ -57,6 +58,21 @@ function connect(t, parentPid = process.pid, env = process.env) {
     next: () => frames.length ? Promise.resolve(frames.shift()) : new Promise((resolve) => waiting.push(resolve)),
     send: (id, kind, extra = {}) => child.stdin.write(encode({ v: VERSION, epoch, id, kind, payload: {}, ...extra }))
   };
+}
+
+function connectToSignalling(t, env = process.env) {
+  const synthetic = process.env.VR_VOICE_TEST_RECEIVE_HELPER;
+  if (!synthetic) return connect(t, process.pid, env);
+  const dir = mkdtempSync(path.join(tmpdir(), 'vr-signalling-output-'));
+  const endpoints = path.join(dir, 'endpoints.json');
+  writeFileSync(endpoints, JSON.stringify([{ id: 'test-output:default', name: 'Virtual output', isDefault: true }]));
+  t.after(() => {
+    unlinkSync(endpoints);
+    rmdirSync(dir);
+  });
+  return connect(t, process.pid, {
+    ...env, VR_VOICE_TEST_ENDPOINTS: endpoints, VR_VOICE_TEST_VIRTUAL_OUTPUTS: '1'
+  }, synthetic);
 }
 
 async function handshake(link) {
@@ -304,7 +320,7 @@ for (const failed of [false, true]) {
 }
 
 test('failed native voice join emits fixed error without logging credentials', { ...windowsOnly, timeout: 20000 }, async (t) => {
-  const link = connect(t);
+  const link = connectToSignalling(t);
   const stdout = [];
   const stderr = [];
   link.child.stdout.on('data', (chunk) => stdout.push(chunk));
@@ -384,7 +400,7 @@ for (const viaProxy of [false, true]) {
         !/^(?:https?_proxy|all_proxy|ssl_cert_file|ssl_cert_dir)$/i.test(key)));
       env.HTTPS_PROXY = proxyUrl;
       env.SSL_CERT_FILE = tlsFixture('ca');
-      const link = connect(t, process.pid, env);
+      const link = connectToSignalling(t, env);
       await handshake(link);
       link.send(1, 'join', { payload: {
         url: `wss://127.0.0.1:${signalPort}`, token: 'test-token', muted: true

@@ -1,5 +1,19 @@
 # Windows native voice IPC v1.2
 
+For an opt-in beta package, set these Windows build inputs to `1` in dev and production:
+
+- `VOICE_ROOM_NATIVE_OWNER_V2` enables the native microphone path.
+- `VOICE_ROOM_NATIVE_PRIVATE_V1` enables the encrypted native call path.
+- `VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1` enables its encrypted Chromium media host.
+- `VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO` enables the experimental native video path.
+- `VOICE_ROOM_BUILD_MF_VIDEO` compiles the helper with the Media Foundation video feature.
+
+The Windows release workflow reads these from its repository variables. For a local
+development package, export them when running `npm run build:win:dev` with
+the development `VOICE_ROOM_URL`. The package records the four launch flags.
+A process environment value takes precedence over its packaged setting. The server
+and explicit user preference control whether the call uses native capture.
+
 The receive bridge is available by default on Windows x64 in installed builds
 and local checkouts. Set `VOICE_ROOM_NATIVE_VOICE=0` to disable it locally.
 The server controls whether the beta is offered and admitted through

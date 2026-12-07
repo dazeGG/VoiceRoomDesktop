@@ -151,9 +151,13 @@ setTrustedOrigin(TRUSTED_ORIGIN);
 const buildProfile = readBuildProfile(app.getAppPath());
 const enableNativeVoice = process.platform === 'win32' && process.arch === 'x64'
   && process.env.VOICE_ROOM_NATIVE_VOICE !== '0' && TRUSTED_ORIGIN && TRUSTED_ORIGIN !== 'null';
-const enableVoiceOwner = Boolean(enableNativeVoice && process.env.VOICE_ROOM_NATIVE_OWNER_V2 === '1');
-const enablePrivateVoice = Boolean(enableNativeVoice && process.env.VOICE_ROOM_NATIVE_PRIVATE_V1 === '1');
-const privateMedia = enablePrivateVoice && process.env.VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1 === '1' ? (() => {
+const nativeVoiceFlag = (name, packaged) => (process.env[name] ?? (packaged === true ? '1' : '0')) === '1';
+const enableVoiceOwner = Boolean(enableNativeVoice &&
+  nativeVoiceFlag('VOICE_ROOM_NATIVE_OWNER_V2', runtimeConfig.nativeVoice?.owner));
+const enablePrivateVoice = Boolean(enableNativeVoice &&
+  nativeVoiceFlag('VOICE_ROOM_NATIVE_PRIVATE_V1', runtimeConfig.nativeVoice?.privateCall));
+const privateMedia = enablePrivateVoice &&
+  nativeVoiceFlag('VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1', runtimeConfig.nativeVoice?.privateMedia) ? (() => {
   const electron = require('electron');
   const { createPrivateMediaHost, privateMediaAssetsAvailable } = require('./native/voice-private-media-host');
   if (!privateMediaAssetsAvailable()) return undefined;
@@ -190,7 +194,8 @@ const nativeVoice = enableNativeVoice ? require('./native/voice-ipc').createNati
   isTrustedFrame,
   trustedOrigin: TRUSTED_ORIGIN,
   enableOwnerV2: enableVoiceOwner,
-  enableRawVideo: enableVoiceOwner && process.env.VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO === '1',
+  enableRawVideo: enableVoiceOwner &&
+    nativeVoiceFlag('VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO', runtimeConfig.nativeVoice?.rawVideo),
   enablePrivateV1: enablePrivateVoice,
   privateMedia,
   mediaOrigins: !app.isPackaged || buildProfile?.channel === 'dev'

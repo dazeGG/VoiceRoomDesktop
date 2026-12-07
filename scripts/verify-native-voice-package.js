@@ -10,6 +10,8 @@ const builderConfig = require('../electron-builder.config');
 async function verify(resources) {
   const root = path.join(__dirname, '..');
   const archive = path.join(resources, 'app.asar');
+  const runtimeConfig = path.join('electron', 'runtime-config.json');
+  assert.ok(extractFile(archive, runtimeConfig).equals(fs.readFileSync(path.join(root, runtimeConfig))), runtimeConfig);
   const modules = path.join(root, 'electron', 'native');
   for (const name of fs.readdirSync(modules).filter(file => /^voice.*\.js$/.test(file) || file === 'private-agreement.cjs')) {
     const relative = path.join('electron', 'native', name);

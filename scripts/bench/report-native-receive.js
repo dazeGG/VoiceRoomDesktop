@@ -45,7 +45,7 @@ function mixedFrameRates(start, end) {
   return { cameraFps: frames('camera'), screenFps: frames('screen_share') };
 }
 
-function summarizeReceive(dir) {
+function summarizeReceive(dir, extraMetrics = () => ({})) {
   const { runs } = JSON.parse(fs.readFileSync(path.join(dir, 'result.json'), 'utf8'));
   assert.ok(runs.length && runs.length % 4 === 0, 'Expected complete ABBA blocks');
   const observations = runs.map((run, i) => {
@@ -76,7 +76,7 @@ function summarizeReceive(dir) {
     return {
       clientCpuOneCorePercent: run.cpuOneCorePercent.median, clientCpuP95OneCorePercent: run.cpuOneCorePercent.p95,
       clientPrivateMiB: run.privateBytes.median / 1024 ** 2, clientPrivateP95MiB: run.privateBytes.p95 / 1024 ** 2,
-      ...rates(run.server), ...delays
+      ...rates(run.server), ...delays, ...extraMetrics(run, media)
     };
   });
   const metrics = {};

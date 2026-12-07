@@ -91,13 +91,13 @@ async function trial(exe, variant, config, dir, label, observeServer) {
       if (startAt === undefined) {
         startAt = sample.elapsedMs;
         fs.writeFileSync(ready + '.start', '', { flag: 'wx' });
-        if (observeServer) server.start = await observeServer('start');
+        if (observeServer) server.start = await observeServer('start', label);
       }
       samples.push(sample);
       if (sample.elapsedMs - startAt >= config.durationMs) {
         // The driver owns the measured tree. Let its normal leave/cleanup path
         // finish and report a non-zero exit if call-level assertions failed.
-        if (observeServer) server.end = await observeServer('end');
+        if (observeServer) server.end = await observeServer('end', label);
         fs.writeFileSync(ready + '.done', '', { flag: 'wx' });
         finished = true;
       }

@@ -24,8 +24,8 @@ const base = 'http://127.0.0.1:' + port;
 const url = base.replace('http:', 'ws:');
 const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-async function observeServer() {
-  const res = await fetch('http://127.0.0.1:' + (port + 3) + '/metrics', { signal: AbortSignal.timeout(1500) });
+async function observeServer(sfuPort = port) {
+  const res = await fetch('http://127.0.0.1:' + (sfuPort + 3) + '/metrics', { signal: AbortSignal.timeout(1500) });
   assert.ok(res.ok);
   const rows = (await res.text()).split('\n');
   const result = { elapsedMs: performance.now(), bytes: {}, packets: {} };
@@ -268,4 +268,5 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { observeServer };

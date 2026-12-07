@@ -49,7 +49,7 @@ function compareDecodedProfiles(baseline, observed, expectedSources) {
   }
 }
 
-function monitorMixedProgress(initial, sources, maxStallMs = 3500) {
+function monitorMixedProgress(initial, sources, maxStallMs = 3500, decodedOnly = false) {
   const progress = new Map(sources.map(source => [source, {
     track: initial.tracks[source], lastAdvancedAt: initial.sampleTimeMs, longestGapMs: 0
   }]));
@@ -63,7 +63,8 @@ function monitorMixedProgress(initial, sources, maxStallMs = 3500) {
         const gap = snapshot.sampleTimeMs - state.lastAdvancedAt;
         state.longestGapMs = Math.max(state.longestGapMs, gap);
         assert.ok(gap <= maxStallMs, source + ' stopped progressing for ' + Math.round(gap) + ' ms');
-        const advanced = track.width ? track.presentedFrames > state.track.presentedFrames
+        const advanced = track.width ? (decodedOnly ? track.frames > state.track.frames
+          : track.presentedFrames > state.track.presentedFrames)
           : track.samples > state.track.samples && track.energy > state.track.energy;
         if (advanced) {
           state.track = track;
@@ -77,7 +78,7 @@ function monitorMixedProgress(initial, sources, maxStallMs = 3500) {
   };
 }
 
-function verifyProgress(start, end, expectedSources) {
+function verifyProgress(start, end, expectedSources, decodedOnly = false) {
   assert.ok(completeMedia(start, expectedSources) && completeMedia(end, expectedSources),
     'Incomplete mixed media: ' + JSON.stringify({ start, end }));
   for (const source of expectedSources) {
@@ -89,7 +90,7 @@ function verifyProgress(start, end, expectedSources) {
     assert.ok(after.bytes > before.bytes, source + ' did not receive data');
     if (before.width) {
       assert.ok(after.frames > before.frames, source + ' did not decode frames');
-      assert.ok(before.presentedFrames > 0 && after.presentedFrames > before.presentedFrames,
+      assert.ok(decodedOnly || (before.presentedFrames > 0 && after.presentedFrames > before.presentedFrames),
         source + ' did not advance compositor output');
     } else {
       assert.ok(after.samples > before.samples && after.energy > before.energy, source + ' did not decode audio');
@@ -97,7 +98,7 @@ function verifyProgress(start, end, expectedSources) {
   }
 }
 
-function layerMetadata(participant, expectedSources) {
+function layerMetadata(participant, expectedSources, requireStereo = true) {
   const allTracks = participant.tracks;
   const bySource = { 1: 'camera', 2: 'microphone', 3: 'screen_share', 4: 'screen_share_audio' };
   const tracks = {};
@@ -118,7 +119,7 @@ function layerMetadata(participant, expectedSources) {
     };
   }
   assert.deepEqual(Object.keys(tracks).sort(), [...expectedSources].sort());
-  if (expectedSources.includes('screen_share_audio')) {
+  if (requireStereo && expectedSources.includes('screen_share_audio')) {
     assert.ok(tracks.screen_share_audio.stereo, 'SFU did not advertise stereo screen audio');
   }
   for (const source of expectedSources.filter(source => EXPECTED[source][1])) {
@@ -136,7 +137,7 @@ function screenAvOffset(snapshot) {
   return Number.isFinite(a) && Number.isFinite(v) ? a - v : null;
 }
 
-async function mixedObserver({ sibling, bundle, url, token, peerIdentities }) {
+async function mixedObserver({ sibling, bundle, url, token, peerIdentities, singleOwner = false, stereoScreenAudio = true }) {
   const { chromium } = createRequire(path.join(sibling, 'package.json'))('playwright');
   const browser = await chromium.launch({
     executablePath: process.env.VR_VOICE_TEST_CHROMIUM || undefined,
@@ -147,7 +148,7 @@ async function mixedObserver({ sibling, bundle, url, token, peerIdentities }) {
     await page.goto(url.replace('ws:', 'http:'));
     await page.addScriptTag({ content: fs.readFileSync(bundle, 'utf8') });
     await page.evaluate(options => window.mixedBench.connect(options),
-      { url, token, peerIdentities, screenProfile: SCREEN_PROFILE });
+      { url, token, peerIdentities, screenProfile: SCREEN_PROFILE, singleOwner, stereoScreenAudio });
     return {
       chromiumVersion: browser.version(),
       close: () => browser.close(),

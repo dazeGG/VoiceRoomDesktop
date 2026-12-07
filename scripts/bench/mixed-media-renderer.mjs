@@ -1,9 +1,9 @@
 import { createPinia, setActivePinia } from 'pinia';
-import { Room, RoomEvent, Track, VideoQuality } from 'livekit-client';
+import { Room, RoomEvent, Track, VideoPreset, VideoQuality } from 'livekit-client';
 import { installCallPorts } from '@voiceroom/call/engine/ports';
 import { state } from '@voiceroom/call/engine/core/room-runtime.store';
 import { CAMERA_CAPTURE, CAMERA_SIMULCAST_LAYERS, SCREEN_SIMULCAST_LAYER } from '@voiceroom/call/engine/core/config';
-import { getScreenProfile } from '@voiceroom/call/engine/media/profiles';
+import { cameraPublishOptions, getScreenProfile, screenAudioPublishOptions, screenPublishOptions } from '@voiceroom/call/engine/media/profiles';
 import { beginOwnerBrowserPlayout, playVoiceElement, routeMediaStreamElement } from '@voiceroom/call/engine/services/audio-bus';
 import { publishLocalCameraForRoom, publishLocalScreenTracksForRoom } from '@voiceroom/call/engine/services/livekit/local-publications';
 
@@ -14,9 +14,43 @@ let room;
 let context;
 let route;
 let fault;
+let singleOwner = false;
+let stereoScreenAudio = true;
 let playoutBlocks = 0;
 let signalBlocks = 0;
 const received = new Map();
+const channelProbeModule = `
+  class ChannelProbe extends AudioWorkletProcessor {
+    blocks = 0;
+    channels = 0;
+    channelSignalBlocks = [0, 0];
+    distinctChannelBlocks = 0;
+
+    process([[left, right]]) {
+      if (!left) return true;
+      this.channels = Math.max(this.channels, right ? 2 : 1);
+      let leftSignal = false;
+      let rightSignal = false;
+      let distinct = false;
+      for (let i = 0; i < left.length; i++) {
+        leftSignal ||= Math.abs(left[i]) > 0.001;
+        if (right) {
+          rightSignal ||= Math.abs(right[i]) > 0.001;
+          distinct ||= Math.abs(left[i] - right[i]) > 0.001;
+        }
+      }
+      if (leftSignal) this.channelSignalBlocks[0]++;
+      if (rightSignal) this.channelSignalBlocks[1]++;
+      if (leftSignal && rightSignal && distinct) this.distinctChannelBlocks++;
+      if (++this.blocks % 32 === 0) {
+        this.port.postMessage({ channels: this.channels, channelSignalBlocks: this.channelSignalBlocks,
+          distinctChannelBlocks: this.distinctChannelBlocks, channelProbeBlocks: this.blocks });
+      }
+      return true;
+    }
+  }
+  registerProcessor('bench-channel-probe', ChannelProbe);
+`;
 
 function fixtureVideo({ width, height, frameRate }, camera) {
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
@@ -38,13 +72,33 @@ function fixtureVideo({ width, height, frameRate }, camera) {
     drawing.fillRect((frame++ * 7) % width, height / 2, width / 10, height / 12);
   };
   draw();
-  const stream = canvas.captureStream(frameRate);
-  timers.add(setInterval(draw, 1000 / frameRate));
-  physicalTracks.add(stream.getVideoTracks()[0]);
+  const stream = canvas.captureStream(singleOwner ? 0 : frameRate);
+  const [track] = stream.getVideoTracks();
+  physicalTracks.add(track);
+  if (singleOwner) {
+    // Let each fixture draw request one capture. A separate capture-rate timer
+    // can miss draws when its cadence drifts against the JavaScript timer.
+    const interval = 1000 / frameRate;
+    let target = performance.now() + interval;
+    let timer;
+    const tick = () => {
+      timers.delete(timer);
+      draw();
+      track.requestFrame();
+      const now = performance.now();
+      target += interval * (1 + Math.max(0, Math.floor((now - target) / interval)));
+      timer = setTimeout(tick, Math.max(0, target - now));
+      timers.add(timer);
+    };
+    timer = setTimeout(tick, interval);
+    timers.add(timer);
+  } else {
+    timers.add(setInterval(draw, 1000 / frameRate));
+  }
   return stream;
 }
 
-function tone(frequency, stereo) {
+function tone(frequency, stereo, mixDown = false) {
   const destination = context.createMediaStreamDestination();
   destination.channelCount = stereo ? 2 : 1;
   const buffer = context.createBuffer(destination.channelCount, context.sampleRate, context.sampleRate);
@@ -52,8 +106,9 @@ function tone(frequency, stereo) {
     const samples = buffer.getChannelData(channel);
     for (let sample = 0; sample < samples.length; sample++) {
       const time = sample / context.sampleRate;
-      samples[sample] = 0.13 * (0.7 + 0.3 * Math.sin(2 * Math.PI * 3 * time))
-        * Math.sin(2 * Math.PI * (frequency + 110 * channel) * time);
+      const base = Math.sin(2 * Math.PI * (frequency + 110 * channel) * time);
+      const waveform = mixDown ? (base + Math.sin(2 * Math.PI * (frequency + 110) * time)) / 2 : base;
+      samples[sample] = 0.13 * (0.7 + 0.3 * Math.sin(2 * Math.PI * 3 * time)) * waveform;
     }
   }
   const signal = context.createBufferSource();
@@ -77,6 +132,8 @@ function drop(publication) {
   const active = received.get(publication.trackSid);
   if (!active) return;
   active.probeSource?.disconnect();
+  active.channelProbe?.disconnect();
+  active.channelProbe?.port.close();
   if (active.frameCallback !== undefined) active.element.cancelVideoFrameCallback(active.frameCallback);
   active.track.detach(active.element);
   active.element.remove();
@@ -84,6 +141,8 @@ function drop(publication) {
 }
 
 async function connect(options) {
+  singleOwner = options.singleOwner === true;
+  stereoScreenAudio = options.stereoScreenAudio !== false;
   const pinia = setActivePinia(createPinia());
   installCallPorts({
     assets: { desktopAudioSourceWorklet: './desktop-audio-source.worklet.js' },
@@ -94,6 +153,10 @@ async function connect(options) {
   }, pinia);
   state.localScreenProfileId = options.screenProfile;
   context = state.audioContext = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  if (singleOwner) {
+    const url = URL.createObjectURL(new Blob([channelProbeModule], { type: 'text/javascript' }));
+    try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+  }
   await context.resume();
   room = new Room({ adaptiveStream: false, dynacast: true, stopLocalTrackOnUnpublish: false });
   room.on(RoomEvent.TrackPublished, (pub, peer) => subscribe(pub, peer, options));
@@ -110,7 +173,7 @@ async function connect(options) {
       element.height = 270;
       pub.setVideoDimensions(pub.source === Track.Source.Camera ? CAMERA_SIMULCAST_LAYERS[0] : SCREEN_SIMULCAST_LAYER);
     }
-    document.body.appendChild(element);
+    if (!options.decodeOnly) document.body.appendChild(element);
     if (options.client && pub.source === Track.Source.ScreenShareAudio) {
       if (!routeMediaStreamElement(element, 'media', { muted: false, volume: 1 })) fault = 'screen-audio-route';
     } else if (options.client && pub.source === Track.Source.Microphone) {
@@ -118,7 +181,7 @@ async function connect(options) {
     }
     void element.play();
     const active = { track, pub, peer, element, energy: 0 };
-    if (track.kind === 'video' && typeof element.requestVideoFrameCallback === 'function') {
+    if (track.kind === 'video' && !options.decodeOnly && typeof element.requestVideoFrameCallback === 'function') {
       active.captureDelayMs = 0;
       active.captureDelayFrames = 0;
       const onFrame = (_now, metadata) => {
@@ -134,9 +197,18 @@ async function connect(options) {
     }
     if (track.kind === 'audio') {
       active.probeSource = context.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
-      active.probe = context.createAnalyser();
-      active.pcm = new Float32Array(active.probe.fftSize);
-      active.probeSource.connect(active.probe);
+      if (singleOwner) {
+        active.channelProbe = new AudioWorkletNode(context, 'bench-channel-probe', { outputChannelCount: [1] });
+        active.channelProbe.port.onmessage = ({ data }) => {
+          active.channelStats = data;
+          active.energy = data.channelSignalBlocks[0];
+        };
+        active.probeSource.connect(active.channelProbe).connect(context.destination);
+      } else {
+        active.probe = context.createAnalyser();
+        active.pcm = new Float32Array(active.probe.fftSize);
+        active.probeSource.connect(active.probe);
+      }
     }
     received.set(pub.trackSid, active);
   });
@@ -168,10 +240,22 @@ async function publish(media, microphone) {
     const profile = getScreenProfile(state.localScreenProfileId);
     const screen = fixtureVideo(profile, false);
     screen.getVideoTracks()[0].contentHint = profile.contentHint;
-    screen.addTrack(tone(1640, true));
-    const cam = await publishLocalCameraForRoom(room, camera, () => true);
-    const shares = await publishLocalScreenTracksForRoom(room, screen, () => true);
-    if (!cam || shares.size !== 2) throw Error('missing local video publication');
+    screen.addTrack(tone(1640, stereoScreenAudio, !stereoScreenAudio));
+    if (singleOwner) {
+      const sdk = { Track, VideoPreset };
+      const participant = room.localParticipant;
+      await participant.publishTrack(camera.getVideoTracks()[0], {
+        ...cameraPublishOptions(sdk, 'h264'), backupCodec: false
+      });
+      await participant.publishTrack(screen.getVideoTracks()[0], {
+        ...screenPublishOptions(sdk, profile), name: 'screen', videoCodec: 'h264', backupCodec: false
+      });
+      await participant.publishTrack(screen.getAudioTracks()[0], { ...screenAudioPublishOptions(sdk), forceStereo: stereoScreenAudio });
+    } else {
+      const cam = await publishLocalCameraForRoom(room, camera, () => true);
+      const shares = await publishLocalScreenTracksForRoom(room, screen, () => true);
+      if (!cam || shares.size !== 2) throw Error('missing local video publication');
+    }
   }
   if (!microphone) return;
   let track;
@@ -194,7 +278,7 @@ async function publish(media, microphone) {
   }
   const publication = await room.localParticipant.publishTrack(track, {
     source: Track.Source.Microphone, name: 'microphone',
-    audioPreset: { maxBitrate: 64000, priority: 'high' }, dtx: microphone === 'browser-fake-mic', red: true
+    audioPreset: { maxBitrate: 64000, priority: 'high' }, dtx: singleOwner || microphone === 'browser-fake-mic', red: true
   });
   return publication.trackSid;
 }
@@ -223,14 +307,33 @@ async function snapshot() {
       rtcAudioEnergy: inbound?.totalAudioEnergy ?? null,
       captureDelayMs: active.captureDelayMs ?? null, captureDelayFrames: active.captureDelayFrames ?? null,
       playoutTimestamp: Number.isFinite(inbound?.estimatedPlayoutTimestamp) ? inbound.estimatedPlayoutTimestamp : null,
-      jitterBufferDelay: inbound?.jitterBufferDelay ?? null
+      jitterBufferDelay: inbound?.jitterBufferDelay ?? null,
+      ...(singleOwner && { decoderImplementation: inbound?.decoderImplementation,
+        powerEfficientDecoder: inbound?.powerEfficientDecoder,
+        ...active.channelStats })
     };
   }
-  return { connected: room.state === 'connected', tracks, playoutBlocks, signalBlocks, sampleTimeMs: performance.now() };
+  const outbound = [];
+  if (singleOwner) {
+    for (const pub of room.localParticipant.trackPublications.values()) {
+      const stats = await pub.track?.getRTCStatsReport();
+      for (const stat of stats?.values() ?? []) {
+        if (stat.type !== 'outbound-rtp') continue;
+        outbound.push({ source: pub.source, kind: stat.kind, ssrc: stat.ssrc, rid: stat.rid,
+          codec: stats.get(stat.codecId)?.mimeType, packetsSent: stat.packetsSent, bytesSent: stat.bytesSent,
+          framesEncoded: stat.framesEncoded, width: stat.frameWidth, height: stat.frameHeight,
+          encoderImplementation: stat.encoderImplementation, powerEfficientEncoder: stat.powerEfficientEncoder });
+      }
+    }
+  }
+  return { connected: room.state === 'connected', tracks, playoutBlocks, signalBlocks, sampleTimeMs: performance.now(),
+    ...(singleOwner && { singlePeerConnection: room.engine.pcManager?.mode === 'publisher-only',
+      outboundVideo: outbound.filter(stat => stat.kind === 'video'),
+      outboundAudio: outbound.filter(stat => stat.kind === 'audio') }) };
 }
 
 async function disconnect() {
-  for (const timer of timers) clearInterval(timer);
+  for (const timer of timers) clearTimeout(timer);
   for (const track of physicalTracks) track.stop();
   await route?.stop();
   await room?.disconnect();

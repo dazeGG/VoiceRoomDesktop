@@ -97,6 +97,7 @@ module.exports = {
     'electron/native/voice-raw-video.js',
     'electron/notifications.js',
     'electron/desktop-settings.js',
+    'electron/statistics.js',
     'electron/localization/index.js',
     'electron/localization/catalog.js',
     'electron/ui/localization.js',

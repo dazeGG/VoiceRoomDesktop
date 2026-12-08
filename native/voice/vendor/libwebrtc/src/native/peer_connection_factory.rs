@@ -335,6 +335,22 @@ impl PeerConnectionFactory {
     /// When disabled (default), playout uses synthetic mode - remote audio is
     /// delivered via FFI callbacks to the application (e.g., Unity AudioSource).
     /// When enabled, remote audio plays through the platform speakers with AEC.
+    pub fn receive_output_pulls(&self, last_pull_age_ms: &mut i64) -> u64 {
+        self.sys_handle.audio_device().receive_output_pulls(last_pull_age_ms)
+    }
+
+    pub fn set_owner_processing(&self, gain: f32, threshold: f32, mode: i32) {
+        self.sys_handle.audio_device().set_owner_processing(gain, threshold, mode)
+    }
+
+    pub fn owner_input_healthy(&self) -> bool {
+        self.sys_handle.audio_device().owner_input_healthy()
+    }
+
+    pub fn set_owner_input(&self, enabled: bool, guid: &str) -> bool {
+        self.sys_handle.audio_device().set_owner_input(enabled, guid)
+    }
+
     pub fn switch_receive_output(&self, guid: &str) -> bool {
         self.sys_handle.audio_device().switch_receive_output(guid)
     }

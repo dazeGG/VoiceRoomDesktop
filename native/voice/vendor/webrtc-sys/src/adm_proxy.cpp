@@ -16,10 +16,15 @@
 
 #include "livekit/adm_proxy.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 
 #include "rtc_base/event.h"
+#if defined(WEBRTC_WIN)
+#include "rnnoise.h"
+#endif
 
 #if defined(VOICEROOM_RECEIVE_TEST)
 #include <cstdio>
@@ -41,6 +46,16 @@
 namespace livekit_ffi {
 
 namespace {
+int64_t SteadyMilliseconds() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// AudioProcessing::set_stream_delay_ms accepts a combined delay up to 500 ms.
+constexpr uint32_t kMaxApmDelayMs = 500;
+constexpr int64_t kRenderDelayMaxAgeMs = 100;
+constexpr uint64_t kRenderDelayMask = 0xffff;
+constexpr int kRenderDelayTimestampShift = 16;
 
 #if defined(VOICEROOM_RECEIVE_TEST)
 bool IsVoiceTestOutput(const std::string& guid) {
@@ -63,7 +78,12 @@ void TraceReceiveOutput(const char*, const std::string&) {}
 // previous pull has stopped. There is one active WebRTC transport reader.
 class AdmProxy::ReceiveTransport : public webrtc::AudioTransport {
  public:
+#if defined(VOICEROOM_RECEIVE_TEST)
+  bool stall_virtual_output = false;
+#endif
   webrtc::Event first_pull;
+  std::atomic<uint64_t> completed_pulls{0};
+  std::atomic<int64_t> last_completed_ms{0};
 
   void Set(webrtc::AudioTransport* transport) {
     transport_.store(transport, std::memory_order_release);
@@ -73,8 +93,23 @@ class AdmProxy::ReceiveTransport : public webrtc::AudioTransport {
                            uint32_t rate, void* samples, size_t& samples_out,
                            int64_t* elapsed, int64_t* ntp) override {
     if (auto* transport = transport_.load(std::memory_order_acquire)) {
-      return transport->NeedMorePlayData(frames, bytes_per_frame, channels, rate,
-                                         samples, samples_out, elapsed, ntp);
+#if defined(VOICEROOM_RECEIVE_TEST)
+      // Emulate a virtual output whose driver stops pulling real audio after
+      // qualification. Its endpoint remains listed and the publisher stays live.
+      if (stall_virtual_output && completed_pulls.load(std::memory_order_relaxed) >= 200) {
+        std::memset(samples, 0, frames * bytes_per_frame);
+        samples_out = frames * channels;
+        *elapsed = *ntp = -1;
+        return 0;
+      }
+#endif
+      const int32_t result = transport->NeedMorePlayData(
+          frames, bytes_per_frame, channels, rate, samples, samples_out, elapsed, ntp);
+      if (result == 0 && samples_out > 0) {
+        last_completed_ms.store(SteadyMilliseconds(), std::memory_order_relaxed);
+        completed_pulls.fetch_add(1, std::memory_order_release);
+      }
+      return result;
     }
     first_pull.Set();
     std::memset(samples, 0, frames * bytes_per_frame);
@@ -100,6 +135,57 @@ class AdmProxy::ReceiveTransport : public webrtc::AudioTransport {
   std::atomic<webrtc::AudioTransport*> transport_{nullptr};
 };
 
+
+// Device recording is explicitly owned by one granted microphone. Track
+// progress at the input boundary: silence and DTX still deliver callbacks.
+class AdmProxy::OwnerCaptureTransport : public ReceiveTransport {
+ public:
+  OwnerCaptureTransport(webrtc::AudioTransport* transport,
+                        const std::atomic<uint64_t>& render_delay_receipt)
+      : target_(transport), render_delay_receipt_(render_delay_receipt),
+        last_input_ms_(SteadyMilliseconds()) {}
+#if defined(VOICEROOM_RECEIVE_TEST)
+  std::atomic<int> last_forwarded_delay_ms{-1};
+#endif
+  bool Healthy() const {
+    return SteadyMilliseconds() - last_input_ms_.load(std::memory_order_relaxed) < 3000;
+  }
+  int32_t RecordedDataIsAvailable(const void* data, size_t frames, size_t width,
+                                  size_t channels, uint32_t rate, uint32_t delay,
+                                  int32_t drift, uint32_t level, bool key,
+                                  uint32_t& new_level) override {
+    return RecordedDataIsAvailable(data, frames, width, channels, rate, delay,
+                                   drift, level, key, new_level, std::nullopt);
+  }
+  int32_t RecordedDataIsAvailable(
+      const void* data, size_t frames, size_t width, size_t channels,
+      uint32_t rate, uint32_t delay, int32_t drift, uint32_t level, bool key,
+      uint32_t& new_level, std::optional<int64_t> capture_time_ns) override {
+    const uint64_t receipt = render_delay_receipt_.load(std::memory_order_acquire);
+    const int64_t now_ms = SteadyMilliseconds();
+    const auto age_ms = now_ms - static_cast<int64_t>(receipt >> kRenderDelayTimestampShift);
+    const uint32_t render_delay = receipt && age_ms >= 0 && age_ms <= kRenderDelayMaxAgeMs
+        ? static_cast<uint32_t>(receipt & kRenderDelayMask) : 0;
+    const uint32_t total_delay = std::min(delay, kMaxApmDelayMs - render_delay) + render_delay;
+    const int32_t result = target_->RecordedDataIsAvailable(
+        data, frames, width, channels, rate, total_delay, drift, level, key,
+        new_level, capture_time_ns);
+    if (result == 0 && frames > 0) last_input_ms_.store(now_ms, std::memory_order_relaxed);
+#if defined(VOICEROOM_RECEIVE_TEST)
+    if (result == 0 && frames > 0) {
+      last_forwarded_delay_ms.store(static_cast<int>(total_delay), std::memory_order_relaxed);
+    }
+#endif
+    return result;
+  }
+
+ private:
+  // RegisterAudioCallback stops and destroys the capture ADM before a transport
+  // replacement, so its pointer is stable for the lifetime of these callbacks.
+  webrtc::AudioTransport* const target_;
+  const std::atomic<uint64_t>& render_delay_receipt_;
+  std::atomic<int64_t> last_input_ms_;
+};
 
 AdmProxy::AdmProxy(const webrtc::Environment& env, webrtc::Thread* worker_thread)
     : env_(env),
@@ -135,6 +221,12 @@ AdmProxy::~AdmProxy() {
   // so the sub ADMs are terminated and destroyed on their owning thread.
   RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    StopOwnerRenderDelaySampling();
+    if (owner_input_) {
+      owner_input_->StopRecording();
+      owner_input_->Terminate();
+      owner_input_ = nullptr;
+    }
     if (synthetic_adm_) {
       synthetic_adm_->Terminate();
       synthetic_adm_ = nullptr;
@@ -323,7 +415,9 @@ void AdmProxy::set_recording_enabled(bool enabled) {
       return;
     }
     recording_enabled_ = enabled;
+    if (enabled) StopOwnerRenderDelaySampling();
     SwitchRecordingAdm();
+    if (!enabled) StartOwnerRenderDelaySampling();
   });
 }
 
@@ -346,6 +440,97 @@ void AdmProxy::set_playout_enabled(bool enabled) {
   });
 }
 
+uint64_t AdmProxy::ReceiveOutputPulls(int64_t& last_pull_age_ms) const {
+  return RunOnWorker([&]() -> uint64_t {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    last_pull_age_ms = -1;
+    if (!receive_transport_ || !IsPlatformPlayoutActive()) return 0;
+    const auto count = receive_transport_->completed_pulls.load(std::memory_order_acquire);
+    if (count > 0) {
+      const auto last = receive_transport_->last_completed_ms.load(std::memory_order_relaxed);
+      last_pull_age_ms = SteadyMilliseconds() - last;
+    }
+    return count;
+  });
+}
+
+bool AdmProxy::OwnerInputHealthy() const {
+  return RunOnWorker([&] {
+    return owner_input_ && owner_input_->Recording() && input_transport_ && input_transport_->Healthy();
+  });
+}
+
+bool AdmProxy::SetOwnerInput(bool enabled, const std::string& guid) {
+#if defined(WEBRTC_WIN)
+  return RunOnWorker([&] {
+    StopOwnerRenderDelaySampling();
+    if (owner_input_) {
+      const bool stopped = owner_input_->StopRecording() == 0;
+      const bool terminated = owner_input_->Terminate() == 0;
+      owner_input_ = nullptr;
+      if (!stopped || !terminated) return false;
+    }
+    std::shared_ptr<DenoiseState> denoiser;
+    std::atomic_store(&owner_processing->denoiser, denoiser);
+    if (!enabled) return true;
+    if (owner_processing->noise_mode.load() == 2) {
+      denoiser.reset(rnnoise_create(nullptr), rnnoise_destroy);
+      if (!denoiser) return false;
+    }
+    if (!platform_adm_ref_count_ || recording_enabled_ || !audio_transport_) return false;
+    webrtc::scoped_refptr<webrtc::AudioDeviceModule> candidate;
+    bool use_fixture = false;
+#if defined(VOICEROOM_RECEIVE_TEST)
+    if (std::getenv("VR_VOICE_TEST_VIRTUAL_OUTPUTS")) {
+      // An isolated test must never open hardware, even for an unknown GUID.
+      if (guid != "test-input:tone" && guid != "test-input:noise" && guid != "test-input:echo") return false;
+      use_fixture = true;
+      auto fixture = webrtc::make_ref_counted<SyntheticAudioDevice>(env_);
+      if (guid == "test-input:noise") fixture->UseTestNoise();
+      if (guid == "test-input:echo") fixture->UseTestEchoInput();
+      candidate = std::move(fixture);
+    }
+#endif
+    if (!candidate) candidate = webrtc::CreateAudioDeviceModule(
+        env_, webrtc::AudioDeviceModule::kPlatformDefaultAudio);
+    if (!candidate || candidate->Init() != 0) return false;
+
+    bool selected = use_fixture;
+    if (!selected && guid.empty()) {
+      selected = candidate->SetRecordingDevice(
+          webrtc::AudioDeviceModule::kDefaultCommunicationDevice) == 0;
+    } else if (!selected) {
+      const int16_t count = candidate->RecordingDevices();
+      for (int16_t i = 0; i < count; ++i) {
+        char name[webrtc::kAdmMaxDeviceNameSize] = {};
+        char id[webrtc::kAdmMaxGuidSize] = {};
+        if (candidate->RecordingDeviceName(i, name, id) == 0 && guid == id) {
+          selected = candidate->SetRecordingDevice(i) == 0;
+          break;
+        }
+      }
+    }
+    std::atomic_store(&owner_processing->denoiser, std::move(denoiser));
+    owner_processing->input_generation.fetch_add(1, std::memory_order_release);
+    auto capture = std::make_unique<OwnerCaptureTransport>(
+        audio_transport_, owner_render_delay_receipt_);
+    if (!selected || candidate->RegisterAudioCallback(capture.get()) != 0 ||
+        candidate->InitRecording() != 0 || candidate->StartRecording() != 0 ||
+        !candidate->Recording()) {
+      candidate->StopRecording();
+      candidate->Terminate();
+      return false;
+    }
+    input_transport_ = std::move(capture);
+    owner_input_ = std::move(candidate);
+    StartOwnerRenderDelaySampling();
+    return true;
+  });
+#else
+  return !enabled;
+#endif
+}
+
 bool AdmProxy::SwitchReceiveOutput(const std::string& guid) {
 #if defined(WEBRTC_WIN)
   return RunOnWorker([&] {
@@ -357,11 +542,20 @@ bool AdmProxy::SwitchReceiveOutput(const std::string& guid) {
 
     auto transport = std::make_unique<ReceiveTransport>();
     const bool virtual_output = IsVoiceTestOutput(guid);
-    auto candidate = virtual_output
-        ? webrtc::scoped_refptr<webrtc::AudioDeviceModule>(
-              webrtc::make_ref_counted<SyntheticAudioDevice>(env_))
-        : webrtc::CreateAudioDeviceModule(
-              env_, webrtc::AudioDeviceModule::kPlatformDefaultAudio);
+#if defined(VOICEROOM_RECEIVE_TEST)
+    transport->stall_virtual_output = virtual_output && guid == "test-output:stalled";
+#endif
+    webrtc::scoped_refptr<webrtc::AudioDeviceModule> candidate;
+    if (virtual_output) {
+      auto fixture = webrtc::make_ref_counted<SyntheticAudioDevice>(env_);
+#if defined(VOICEROOM_RECEIVE_TEST)
+      if (guid == "test-output:echo") fixture->UseTestEchoOutput();
+#endif
+      candidate = std::move(fixture);
+    } else {
+      candidate = webrtc::CreateAudioDeviceModule(
+          env_, webrtc::AudioDeviceModule::kPlatformDefaultAudio);
+    }
     if (!candidate || candidate->Init() != 0) return false;
 
     // Match the GUID on the candidate itself. Its enumeration can differ from
@@ -395,6 +589,7 @@ bool AdmProxy::SwitchReceiveOutput(const std::string& guid) {
 
     // From this point the candidate is ready. The old ADM still owns the
     // transport until its render thread has stopped.
+    StopOwnerRenderDelaySampling();
     platform_adm_->StopPlayout();
     synthetic_adm_->StopPlayout();
     platform_adm_->Terminate();
@@ -403,6 +598,7 @@ bool AdmProxy::SwitchReceiveOutput(const std::string& guid) {
     receive_transport_->Set(audio_transport_);
     selected_playout_device_ = static_cast<uint16_t>(index);
     playout_enabled_ = true;
+    StartOwnerRenderDelaySampling();
     TraceReceiveOutput("opened", guid);
     return true;
   });
@@ -423,6 +619,7 @@ bool AdmProxy::playout_enabled() const {
 // =============================================================================
 
 void AdmProxy::SwitchPlayoutMode() {
+  StopOwnerRenderDelaySampling();
   if (!playing_) return;
 
   if (IsPlatformPlayoutActive()) {
@@ -443,7 +640,67 @@ void AdmProxy::SwitchPlayoutMode() {
       synthetic_adm_->StartPlayout();
     }
   }
+  StartOwnerRenderDelaySampling();
 }
+
+void AdmProxy::StopOwnerRenderDelaySampling() {
+#if defined(WEBRTC_WIN)
+  owner_render_delay_receipt_.store(0, std::memory_order_release);
+  if (owner_render_delay_task_.Running()) owner_render_delay_task_.Stop();
+#endif
+}
+
+void AdmProxy::StartOwnerRenderDelaySampling() {
+#if defined(WEBRTC_WIN)
+  if (!owner_input_ || recording_enabled_ || !playing_ || !IsPlatformPlayoutActive()) return;
+  if (owner_render_delay_task_.Running()) return;
+  owner_render_first_pull_ = receive_transport_
+      ? receive_transport_->completed_pulls.load(std::memory_order_acquire) : 0;
+  owner_render_delay_task_ = webrtc::RepeatingTaskHandle::Start(worker_thread_, [this] {
+    SampleOwnerRenderDelay();
+    return webrtc::TimeDelta::Millis(20);
+  });
+#endif
+}
+
+#if defined(WEBRTC_WIN)
+void AdmProxy::SampleOwnerRenderDelay() {
+#if defined(VOICEROOM_RECEIVE_TEST)
+  if (std::getenv("VR_VOICE_TEST_VIRTUAL_OUTPUTS") &&
+      std::getenv("VR_VOICE_TEST_OWNER_RENDER_DELAY")) {
+    const int forwarded = input_transport_->last_forwarded_delay_ms.load(std::memory_order_relaxed);
+    if (forwarded >= 0 && forwarded != owner_render_reported_delay_ms_) {
+      owner_render_reported_delay_ms_ = forwarded;
+      std::fprintf(stderr, "voice-test owner-render-delay %d\n", forwarded);
+    }
+  }
+#endif
+  const auto now_ms = SteadyMilliseconds();
+  const auto pulled_at_ms = receive_transport_
+      ? receive_transport_->last_completed_ms.load(std::memory_order_relaxed) : now_ms;
+  // A candidate's readiness pull is silent. Wait for a pull from the active
+  // transport and expire the receipt if Windows stops pulling real audio.
+  if (!platform_adm_->Playing() ||
+      (receive_transport_ &&
+       (receive_transport_->completed_pulls.load(std::memory_order_acquire) <= owner_render_first_pull_ ||
+        now_ms - pulled_at_ms > kRenderDelayMaxAgeMs))) {
+    owner_render_delay_receipt_.store(0, std::memory_order_release);
+    return;
+  }
+  uint16_t render_delay_ms = 0;
+  // Windows may expose a wrapped signed estimate through this uint16_t API.
+  if (platform_adm_->PlayoutDelay(&render_delay_ms) != 0 ||
+      render_delay_ms > kMaxApmDelayMs) {
+    owner_render_delay_receipt_.store(0, std::memory_order_release);
+    return;
+  }
+  // Timestamp the completed pull (or query start for a directly attached ADM),
+  // so slow queries cannot publish stale data as fresh.
+  const auto receipt =
+      (static_cast<uint64_t>(pulled_at_ms) << kRenderDelayTimestampShift) | render_delay_ms;
+  owner_render_delay_receipt_.store(receipt, std::memory_order_release);
+}
+#endif
 
 void AdmProxy::SwitchRecordingAdm() {
   if (!recording_) return;
@@ -479,6 +736,12 @@ int32_t AdmProxy::ActiveAudioLayer(AudioLayer* audioLayer) const {
 int32_t AdmProxy::RegisterAudioCallback(webrtc::AudioTransport* transport) {
   return RunOnWorker([this, transport] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    if (owner_input_ && transport != audio_transport_) {
+      StopOwnerRenderDelaySampling();
+      owner_input_->StopRecording();
+      owner_input_->Terminate();
+      owner_input_ = nullptr;
+    }
     audio_transport_ = transport;
 
     // Register with both ADMs so they're ready when we switch modes
@@ -502,6 +765,7 @@ int32_t AdmProxy::Init() {
 int32_t AdmProxy::Terminate() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    StopOwnerRenderDelaySampling();
     int32_t result = 0;
     if (synthetic_adm_) {
       result = synthetic_adm_->Terminate();
@@ -559,7 +823,12 @@ int32_t AdmProxy::SetPlayoutDevice(uint16_t index) {
     RTC_DCHECK_RUN_ON(worker_thread_);
     selected_playout_device_ = DeviceSelection(index);
     if (platform_adm_) {
-      return platform_adm_->SetPlayoutDevice(index);
+      const int32_t result = platform_adm_->SetPlayoutDevice(index);
+      if (result == 0) {
+        StopOwnerRenderDelaySampling();
+        StartOwnerRenderDelaySampling();
+      }
+      return result;
     }
     return 0;
   });
@@ -570,7 +839,12 @@ int32_t AdmProxy::SetPlayoutDevice(WindowsDeviceType device) {
     RTC_DCHECK_RUN_ON(worker_thread_);
     selected_playout_device_ = DeviceSelection(device);
     if (platform_adm_) {
-      return platform_adm_->SetPlayoutDevice(device);
+      const int32_t result = platform_adm_->SetPlayoutDevice(device);
+      if (result == 0) {
+        StopOwnerRenderDelaySampling();
+        StartOwnerRenderDelaySampling();
+      }
+      return result;
     }
     return 0;
   });
@@ -675,7 +949,9 @@ int32_t AdmProxy::StartPlayout() {
     playing_ = true;
 
     if (IsPlatformPlayoutActive()) {
-      return platform_adm_->StartPlayout();
+      const int32_t result = platform_adm_->StartPlayout();
+      if (result == 0) StartOwnerRenderDelaySampling();
+      return result;
     }
     // Synthetic mode
     if (synthetic_adm_) {
@@ -689,6 +965,7 @@ int32_t AdmProxy::StopPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     playing_ = false;
+    StopOwnerRenderDelaySampling();
 
     // Stop both ADMs
     if (synthetic_adm_) {
@@ -975,36 +1252,42 @@ int32_t AdmProxy::PlayoutDelay(uint16_t* delayMS) const {
 }
 
 bool AdmProxy::BuiltInAECIsAvailable() const {
+  if (owner_processing->software_dsp) return false;
   return WithPlatformAdm<bool>(false, [](webrtc::AudioDeviceModule& adm) {
     return adm.BuiltInAECIsAvailable();
   });
 }
 
 bool AdmProxy::BuiltInAGCIsAvailable() const {
+  if (owner_processing->software_dsp) return false;
   return WithPlatformAdm<bool>(false, [](webrtc::AudioDeviceModule& adm) {
     return adm.BuiltInAGCIsAvailable();
   });
 }
 
 bool AdmProxy::BuiltInNSIsAvailable() const {
+  if (owner_processing->software_dsp) return false;
   return WithPlatformAdm<bool>(false, [](webrtc::AudioDeviceModule& adm) {
     return adm.BuiltInNSIsAvailable();
   });
 }
 
 int32_t AdmProxy::EnableBuiltInAEC(bool enable) {
+  if (owner_processing->software_dsp) return enable ? -1 : 0;
   return WithPlatformAdm<int32_t>(-1, [enable](webrtc::AudioDeviceModule& adm) {
     return adm.EnableBuiltInAEC(enable);
   });
 }
 
 int32_t AdmProxy::EnableBuiltInAGC(bool enable) {
+  if (owner_processing->software_dsp) return enable ? -1 : 0;
   return WithPlatformAdm<int32_t>(-1, [enable](webrtc::AudioDeviceModule& adm) {
     return adm.EnableBuiltInAGC(enable);
   });
 }
 
 int32_t AdmProxy::EnableBuiltInNS(bool enable) {
+  if (owner_processing->software_dsp) return enable ? -1 : 0;
   return WithPlatformAdm<int32_t>(-1, [enable](webrtc::AudioDeviceModule& adm) {
     return adm.EnableBuiltInNS(enable);
   });

@@ -107,12 +107,40 @@ function canExposeNativeVoice() {
 }
 
 if (canExposeNativeVoice()) {
+  let playoutPending = 0;
   contextBridge.exposeInMainWorld('voiceRoomDesktopNativeVoice', {
     getCapability: () => ipcRenderer.invoke('desktop-native-voice:get-capability'),
+    awaitCaptureCutoff: () => ipcRenderer.invoke('desktop-native-voice:capture-cutoff'),
     listOutputs: () => ipcRenderer.invoke('desktop-native-voice:list-outputs'),
     start: (input) => ipcRenderer.invoke('desktop-native-voice:start', input),
+    startPrivate: (input) => ipcRenderer.invoke('desktop-native-voice:private-start', input),
+    privateCommand: (input) => ipcRenderer.invoke('desktop-native-voice:private-command', input),
+    startOwner: (input) => ipcRenderer.invoke('desktop-native-voice:owner-start', input),
+    armOwner: (input) => ipcRenderer.invoke('desktop-native-voice:owner-arm', input),
+    listOwnerInputs: (input) => ipcRenderer.invoke('desktop-native-voice:owner-inputs', input),
+    pushOwnerPlayout: async (input) => {
+      if (playoutPending >= 4) return { ok: false, code: 'too-many-requests' };
+      if (!(input?.pcm instanceof Int16Array) || input.pcm.byteLength !== 3840 ||
+          input.pcm.buffer.byteLength !== 3840 || !Number.isSafeInteger(input.sequence) || input.sequence < 1 ||
+          typeof input.callId !== 'string' || input.callId.length > 128 ||
+          typeof input.leaseId !== 'string' || input.leaseId.length !== 36 ||
+          typeof input.generation !== 'string' || input.generation.length !== 32 ||
+          Object.keys(input).length !== 5) return { ok: false, code: 'bad-payload' };
+      playoutPending++;
+      try {
+        return await ipcRenderer.invoke('desktop-native-voice:owner-playout', input);
+      } finally {
+        playoutPending--;
+      }
+    },
+    setOwnerProcessing: (input) => ipcRenderer.invoke('desktop-native-voice:owner-processing', input),
+    setOwnerMic: (input) => ipcRenderer.invoke('desktop-native-voice:owner-mic', input),
+    renewOwner: (input) => ipcRenderer.invoke('desktop-native-voice:owner-renew', input),
+    readOwnerMedia: (input) => ipcRenderer.invoke('desktop-native-voice:owner-snapshot', input),
+    ownerRawVideo: (input) => ipcRenderer.invoke('desktop-native-voice:owner-raw-video', input),
     update: (input) => ipcRenderer.invoke('desktop-native-voice:update', input),
     stop: (input) => ipcRenderer.invoke('desktop-native-voice:stop', input),
+    stopWithReason: (input) => ipcRenderer.invoke('desktop-native-voice:stop', input),
     onEvent: (handler) => {
       if (typeof handler !== 'function') return () => {};
       const listener = (_event, payload) => handler(payload);
@@ -350,7 +378,7 @@ async function warmUpMediaDeviceAccess() {
 
 window.addEventListener('DOMContentLoaded', () => {
   markDesktopDocument();
-  void warmUpMediaDeviceAccess();
+  if (!process.argv.includes('--voice-room-defer-mic-warmup')) void warmUpMediaDeviceAccess();
 });
 
 contextBridge.exposeInMainWorld('voiceRoomLocale', {

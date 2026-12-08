@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { requireMsvcEnv } = require('./msvc-env');
+const { prepareRnnoise } = require('./native-voice-rnnoise');
 const { preparePrebuilt } = require('./native-voice-prebuilt');
 
 const targets = process.argv.slice(2);
@@ -27,8 +28,13 @@ if (path.isAbsolute(cargo)) {
   env[pathKey] = [path.dirname(cargo), env[pathKey]].filter(Boolean).join(path.delimiter);
 }
 async function build() {
-  if (cargoArgs?.[0] !== 'fmt') await preparePrebuilt(cwd);
-  const result = spawnSync(cargo, cargoArgs || ['build', '--release', '--locked'], {
+  if (cargoArgs?.[0] !== 'fmt') {
+    await prepareRnnoise(cwd);
+    await preparePrebuilt(cwd);
+  }
+  const buildArgs = ['build', '--release', '--locked'];
+  if (env.VOICE_ROOM_BUILD_MF_VIDEO === '1') buildArgs.push('--features', 'windows-mf-video');
+  const result = spawnSync(cargo, cargoArgs || buildArgs, {
     cwd,
     env,
     stdio: 'inherit',
@@ -45,6 +51,10 @@ async function build() {
     fs.mkdirSync(output, { recursive: true });
     const file = path.join(output, 'VoiceRoomVoice.exe');
     fs.copyFileSync(path.join(target, 'x86_64-pc-windows-msvc', 'release', 'voiceroom-voice.exe'), file);
+    fs.copyFileSync(path.join(cwd, '.webrtc', 'rnnoise-v0.2', 'source', 'COPYING'), path.join(output, 'RNNoise-LICENSE.txt'));
+    fs.copyFileSync(path.join(cwd, 'vendor', 'Chromium-Compressor-LICENSE.txt'), path.join(output, 'Chromium-Compressor-LICENSE.txt'));
+    fs.copyFileSync(path.join(cwd, 'vendor', 'LICENSE'), path.join(output, 'LiveKit-LICENSE.txt'));
+    fs.copyFileSync(path.join(cwd, 'vendor', 'webrtc-sys', 'NOTICE.md'), path.join(output, 'LiveKit-NOTICE.md'));
     console.log(`Built VoiceRoomVoice.exe (${fs.statSync(file).size} bytes).`);
   }
 }

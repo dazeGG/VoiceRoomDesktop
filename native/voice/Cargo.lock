@@ -2599,6 +2599,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-stream",
  "webrtc-sys",
  "windows-sys 0.61.2",
 ]

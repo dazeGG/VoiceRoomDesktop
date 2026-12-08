@@ -2,14 +2,15 @@
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { createHmac, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { mkdirSync, writeFileSync, renameSync, rmSync } = require('node:fs');
+const { existsSync, mkdirSync, writeFileSync, renameSync, rmSync } = require('node:fs');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { VoiceSession } = require('../electron/native/voice');
+const { childProcess, jwt, startLiveKit } = require('./fixtures/native-voice-livekit');
 
 const livekit = process.env.VR_VOICE_TEST_LIVEKIT;
 const target = path.resolve(__dirname, '..', 'native', 'voice', process.env.CARGO_TARGET_DIR || 'target',
@@ -19,14 +20,6 @@ const sender = path.join(target, 'examples', 'smoke_sender.exe');
 const port = 18990;
 const base = 'http://127.0.0.1:' + port;
 const url = base.replace('http:', 'ws:');
-
-function jwt(room, identity, publish) {
-  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const exp = Math.floor(Date.now() / 1000) + 180;
-  const video = { room, roomJoin: true, canPublish: publish, canSubscribe: !publish, canPublishData: false };
-  const body = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({ iss: 'devkey', sub: identity, exp, video });
-  return body + '.' + createHmac('sha256', 'secret').update(body).digest('base64url');
-}
 
 async function until(check, failure, timeout = 6000) {
   const deadline = performance.now() + timeout;
@@ -38,30 +31,24 @@ async function until(check, failure, timeout = 6000) {
   assert.fail(failure);
 }
 
-function childProcess(t, exe, args, stdio) {
-  const child = spawn(exe, args, { windowsHide: true, stdio });
-  const exit = once(child, 'close');
-  // Mark the promise handled until t.after collects any process error.
-  exit.catch(() => {});
-  t.after(async () => {
-    child.kill();
-    await exit;
+async function publisher(t, room, identity, amplitude, dtx = false) {
+  const args = [url, String(amplitude)];
+  if (dtx) args.push('--dtx');
+  const child = childProcess(t, sender, args, ['pipe', 'pipe', 'inherit'], {
+    ...process.env, TOKIO_WORKER_THREADS: '2'
   });
-  return child;
-}
-
-async function publisher(t, room, identity, amplitude) {
-  const child = childProcess(t, sender, [url, String(amplitude)], ['pipe', 'pipe', 'inherit']);
   const lines = createInterface({ input: child.stdout });
-  function publish(command) {
-    const result = once(lines, 'line', { signal: AbortSignal.timeout(12000) });
-    child.stdin.write(command + '\n');
-    return result.then(([sid]) => {
-      assert.match(sid, /^TR_/);
-      return sid;
-    });
+  async function command(text) {
+    const reply = once(lines, 'line', { signal: AbortSignal.timeout(12000) });
+    child.stdin.write(text + '\n');
+    return (await reply)[0];
   }
-  return { sid: await publish(jwt(room, identity, true)), republish: () => publish('republish') };
+  async function publish(action) {
+    const sid = await command(action);
+    assert.match(sid, /^TR_/);
+    return sid;
+  }
+  return { sid: await publish(jwt(room, identity, true)), republish: () => publish('republish'), command };
 }
 
 function startHelper(t, endpointFile) {
@@ -104,7 +91,7 @@ function endpoint(id, isDefault = false) {
 
 test('native helper receive, gain admission and output recovery in a LiveKit room', {
   skip: !livekit && 'set VR_VOICE_TEST_LIVEKIT and build the receive-test helper and examples',
-  timeout: 100000
+  timeout: 135000
 }, async (t) => {
   const room = 'native-receive-' + randomUUID();
   const work = path.join(target, room);
@@ -119,22 +106,92 @@ test('native helper receive, gain admission and output recovery in a LiveKit roo
   const failed = endpoint('failed');
   const selected = endpoint('selected');
   snapshot([fallback]);
-  const serverConfig = [
-    'port: ' + port,
-    'rtc:',
-    '  tcp_port: ' + (port + 1),
-    '  udp_port: ' + (port + 2),
-    '  use_external_ip: false'
-  ].join('\n');
-  const server = childProcess(t, livekit, [
-    '--dev', '--config-body', serverConfig, '--bind', '127.0.0.1', '--node-ip', '127.0.0.1'
-  ], ['ignore', 'ignore', 'ignore']);
+  const server = startLiveKit(t, livekit, port);
   await until(() => {
     assert.equal(server.exitCode, null, 'LiveKit exited during startup');
     return fetch(base, { signal: AbortSignal.timeout(500) }).then((reply) => reply.ok, () => false);
   }, 'LiveKit did not start');
 
+  // A blocked WASAPI call must not starve ping or survive the helper deadline.
+  const hung = startHelper(t, endpointFile);
+  await hung.session.start();
+  writeFileSync(path.join(work, 'outputs.hang'), '');
+  const driverFault = once(hung.session, 'terminal', { signal: AbortSignal.timeout(4000) });
+  const hungScan = assert.rejects(hung.session.request('list-outputs', {}), { code: 'device-probe-timeout' });
+  await until(() => existsSync(path.join(work, 'outputs.blocked')), 'driver never entered the blocked scan');
+  const pingStart = performance.now();
+  await hung.session.request('ping', {});
+  assert.ok(performance.now() - pingStart < 800, 'ping waited for the driver timeout');
+  await hungScan;
+  assert.deepEqual(await driverFault, ['device-probe-timeout']);
+  rmSync(path.join(work, 'outputs.hang'));
+
   const speaker = await publisher(t, room, 'speaker', 1000);
+  const labOutput = process.env.VR_VOICE_TEST_WASAPI_OUTPUT;
+  await t.test('WASAPI renders the tone, releases the lost endpoint and restores the tone', {
+    skip: !labOutput && 'set VR_VOICE_TEST_WASAPI_OUTPUT to a dedicated non-default Windows render endpoint'
+  }, async (t) => {
+    // Enumerate the actual Windows inventory without connecting or opening an audio stream.
+    assert.equal(process.env.VR_VOICE_TEST_ENDPOINTS, undefined, 'the real catalog is required');
+    const inventory = new VoiceSession(helper, { callScoped: true });
+    t.after(() => inventory.stop());
+    await inventory.start();
+    const { outputs } = await inventory.request('list-outputs', {});
+    assert.ok(outputs.some(({ id, isDefault }) => id === labOutput && !isDefault),
+      'the lab output must be active and distinct from the user communications default');
+    await inventory.stop();
+
+    const monitor = childProcess(t, path.join(target, 'examples', 'capture_watch.exe'), [],
+      ['pipe', 'pipe', 'inherit']);
+    const reports = [];
+    createInterface({ input: monitor.stdout }).on('line', (line) => reports.push(line));
+    await until(() => reports.some((line) => /^ready [0-9]+$/.test(line)), 'WASAPI observer did not start');
+    const physical = { id: labOutput, name: 'Dedicated WASAPI fixture', isDefault: true };
+    const catalog = path.join(work, 'wasapi.json');
+    function route(present) {
+      writeFileSync(catalog + '.next', JSON.stringify(present ? [physical] : []));
+      renameSync(catalog + '.next', catalog);
+    }
+    // Only the helper's candidate list changes. It opens the actual WASAPI
+    // output and cannot select another endpoint when this list becomes empty.
+    route(true);
+    const probe = startHelper(t, catalog);
+    await probe.session.start();
+    const pid = probe.session.connection.child.pid;
+    async function readPeak() {
+      const start = reports.length;
+      const prefix = 'peak ' + pid + ' ';
+      monitor.stdin.write(String(pid) + '\n');
+      const line = await until(() => reports.slice(start).find((row) => row.startsWith(prefix)), 'no WASAPI peak');
+      const peak = Number(line.slice(prefix.length));
+      assert.ok(peak >= 0, 'WASAPI could not attribute the render session');
+      return peak;
+    }
+    const joined = await probe.session.request('join', {
+      url, token: jwt(room, 'wasapi#voice.fixture', false), tracks: [speaker.sid],
+      outputDevice: labOutput, muted: false, masterVolume: 0.1
+    });
+    assert.equal(joined.effectiveOutputDevice, labOutput);
+    await until(async () => (await readPeak()) > 0, 'WASAPI did not play the test signal');
+    const first = await until(() => statAfter(probe.events, 0, (s) => s.renderPulls > 0), 'no render callbacks');
+    const outage = probe.events.length;
+    route(false);
+    await until(() => deviceAfter(probe.events, outage, (d) => d.effectiveOutputDevice === null), 'loss undetected');
+    await until(async () => (await readPeak()) === 0, 'physical output stayed audible during outage');
+    assert.ok(await until(() => statAfter(probe.events, outage, (s) =>
+      s.renderSessions === 0 && s.renderPulls === null), 'WASAPI session did not retire'));
+    route(true);
+    await until(async () => (await readPeak()) > 0, 'WASAPI did not restore the test signal');
+    await until(() => statAfter(probe.events, outage, (s) =>
+      s.renderGeneration > first.renderGeneration && s.renderPulls > 0), 'restored output has no new pulls');
+    await probe.session.stop();
+    await delay(250); // let dispatched WASAPI notifications reach the observer
+    const observerExit = once(monitor, 'close', { signal: AbortSignal.timeout(2000) });
+    monitor.stdin.end();
+    assert.deepEqual(await observerExit, [0, null]);
+    assert.ok(!reports.includes('error'), 'WASAPI could not attribute a capture event');
+    assert.ok(!reports.includes('capture ' + pid), 'receive-only helper acquired a capture session');
+  });
   const second = await publisher(t, room, 'second', 16000);
   const own = await publisher(t, room, 'listener', 24000);
   const { session, rows, events } = startHelper(t, endpointFile);
@@ -147,6 +204,9 @@ test('native helper receive, gain admission and output recovery in a LiveKit roo
   const audible = await until(() => sourceRows(rows).find((row) => row.output > 400), 'baseline microphone never rendered');
   const quiet = audible.ssrc;
   await until(() => statAfter(events, 0, ({ totalSamplesReceived }) => totalSamplesReceived > 40000), 'no baseline receive stats');
+  const healthyRender = await until(() => statAfter(events, 0, (s) =>
+    s.renderGeneration > 0 && s.renderPulls > 0 && s.lastRenderPullAgeMs !== null),
+  'no completed active render pulls');
   assert.ok(sourceRows(rows).every(({ ssrc }) => ssrc === quiet), 'own microphone was subscribed');
 
   async function subscribeSilent(sid) {
@@ -259,23 +319,151 @@ test('native helper receive, gain admission and output recovery in a LiveKit roo
   }
 
   assert.equal((await session.request('output-mute', { muted: false })).effectiveOutputDevice, selected.id);
+  await until(() => statAfter(events, 0, (s) =>
+    s.renderGeneration > healthyRender.renderGeneration && s.renderPulls > 0),
+  'restored output never reported a new render generation');
   const { child } = session.connection;
   from = rows.length;
   await session.stop();
   assert.equal(child.exitCode, 0, 'shutdown killed a joined helper instead of waiting for its exit');
   assert.ok(rows.slice(from).some((row) => row.join(' ') === 'route stopped'), 'shutdown did not stop the active render route');
 
+  const hungInCall = startHelper(t, endpointFile);
+  await hungInCall.session.start();
+  await hungInCall.session.request('join', {
+    url, token: jwt(room, 'driver#voice.fixture', false), tracks: [speaker.sid], muted: false
+  });
+  await until(() => statAfter(hungInCall.events, 0, (s) => s.renderPulls > 0),
+    'cannot inject a hang before active receive');
+  const hungChild = hungInCall.session.connection.child;
+  const retired = once(hungInCall.session, 'terminal', { signal: AbortSignal.timeout(3800) });
+  writeFileSync(path.join(work, 'outputs.hang'), '');
+  // The next polling tick enters the blocked scanner. Parent retirement
+  // confirms actual helper process exit before browser audio can resume.
+  assert.deepEqual(await retired, ['device-probe-timeout']);
+  assert.ok(hungChild.exitCode !== null || hungChild.signalCode !== null, 'blocked device worker survived retirement');
+  rmSync(path.join(work, 'outputs.hang'));
+
+  const stalled = endpoint('stalled', true);
+  snapshot([stalled]);
+  const stuck = startHelper(t, endpointFile);
+  await stuck.session.start();
+  const stoppedPulls = once(stuck.session, 'terminal', { signal: AbortSignal.timeout(12000) });
+  const retained = await stuck.session.request('join', {
+    url, token: jwt(room, 'stuck#voice.regression', false), tracks: [speaker.sid], muted: false
+  });
+  assert.equal(retained.effectiveOutputDevice, stalled.id);
+  await until(() => sourceRows(stuck.rows).some(({ output }) => output > 400), 'stalled fixture never played the tone');
+  await until(() => statAfter(stuck.events, 0, ({ totalSamplesReceived }) => totalSamplesReceived > 0),
+    'stalled fixture never received media');
+  assert.deepEqual(await stoppedPulls, ['output-not-rendering']);
+  assert.ok(stuck.events.every(({ kind, payload }) => kind !== 'device' || payload.effectiveOutputDevice === stalled.id),
+    'stalled callback was mistaken for a missing endpoint');
+
   snapshot([]);
   const expired = startHelper(t, endpointFile);
   await expired.session.start();
-  const terminal = once(expired.session, 'terminal', { signal: AbortSignal.timeout(37000) });
   // A different native identity allows the earlier helper to disconnect independently.
-  const started = performance.now();
   const unavailable = await expired.session.request('join', {
-    url, token: jwt(room, 'other#voice.regression', false), tracks: [speaker.sid], muted: false
+    url, token: jwt(room, 'other#voice.regression', false), tracks: [speaker.sid], muted: true
   });
   assert.equal(unavailable.effectiveOutputDevice, null);
   await until(() => statAfter(expired.events, 0, ({ totalSamplesReceived }) => totalSamplesReceived > 0), 'outage prevented receive');
+  await delay(31000);
+  const terminal = once(expired.session, 'terminal', { signal: AbortSignal.timeout(37000) });
+  const started = performance.now();
+  assert.equal((await expired.session.request('output-mute', { muted: false })).muted, false);
   assert.deepEqual(await terminal, ['output-not-rendering']);
   assert.ok(performance.now() - started >= 29500, 'continuous outage ended before the recovery window');
+});
+
+test('receive stays healthy across DTX, remote mute and 1/5/24 remote microphones', {
+  skip: !livekit && 'set VR_VOICE_TEST_LIVEKIT and build the receive-test helper and examples',
+  timeout: 125000
+}, async (t) => {
+  const room = 'native-matrix-' + randomUUID();
+  const work = path.join(target, room);
+  mkdirSync(work);
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const endpointFile = path.join(work, 'outputs.json');
+  writeFileSync(endpointFile, JSON.stringify([endpoint('matrix', true)]));
+  const server = startLiveKit(t, livekit, port);
+  await until(() => {
+    assert.equal(server.exitCode, null, 'LiveKit exited during startup');
+    return fetch(base, { signal: AbortSignal.timeout(500) }).then((reply) => reply.ok, () => false);
+  }, 'LiveKit did not start');
+  const talker = await publisher(t, room, 'speaker-0', 1000, true);
+  const speakers = [talker];
+  const { session, rows, events } = startHelper(t, endpointFile);
+  await session.start();
+  await session.request('join', {
+    url, token: jwt(room, 'matrix#voice.fixture', false), tracks: [talker.sid], muted: false
+  });
+  async function hear(count, from) {
+    const heard = new Set();
+    let cursor = from;
+    await until(() => {
+      for (; cursor < rows.length; cursor++) {
+        const [kind, ssrc, , output] = rows[cursor];
+        if (kind === 'source' && Number(output) > 100) heard.add(ssrc);
+      }
+      return heard.size === count;
+    }, 'did not receive all ' + count + ' distinct microphone streams', 30000);
+  }
+  await hear(1, 0);
+  let sample = await until(() => statAfter(events, 0, (s) => s.packetsReceived > 0),
+    'no packet counter for DTX reference');
+  async function packetRate() {
+    const start = sample;
+    const eventStart = events.length;
+    const received = await until(() => {
+      const points = events.slice(eventStart).filter(({ kind }) => kind === 'stats');
+      return points.length >= 4 && points.at(-1).payload;
+    }, 'stats stopped while the remote peer was quiet', 8000);
+    sample = received;
+    return received.packetsReceived - start.packetsReceived;
+  }
+  const txBefore = JSON.parse(await talker.command('tx-stats'));
+  assert.equal(txBefore.codec.toLowerCase(), 'audio/opus');
+  assert.match(txBefore.fmtp, /(?:^|;)usedtx=1(?:;|$)/, 'the DTX fixture needs a negotiated Opus DTX sender');
+  const tonePackets = await packetRate();
+  const txTone = JSON.parse(await talker.command('tx-stats'));
+  assert.equal(await talker.command('silence'), 'silence');
+  await packetRate(); // let Opus enter DTX before comparing two full windows
+  const txQuiet = JSON.parse(await talker.command('tx-stats'));
+  const silentPackets = await packetRate();
+  const txEnd = JSON.parse(await talker.command('tx-stats'));
+  t.diagnostic(JSON.stringify({ codec: txEnd.codec, fmtp: txEnd.fmtp, tonePackets, silentPackets,
+    txTonePackets: txTone.packets - txBefore.packets, txSilentPackets: txEnd.packets - txQuiet.packets,
+    txToneBytes: txTone.bytes - txBefore.bytes, txSilentBytes: txEnd.bytes - txQuiet.bytes }));
+  assert.ok(txEnd.packets - txQuiet.packets < (txTone.packets - txBefore.packets) / 2,
+    'the sender did not enter discontinuous transmission');
+  assert.ok(tonePackets > 0 && silentPackets < tonePackets / 2,
+    'digital silence did not reduce the packet count with DTX');
+  assert.equal(await talker.command('mute'), 'mute');
+  await packetRate();
+  assert.equal(await talker.command('tone'), 'tone');
+  const resume = rows.length;
+  assert.equal(await talker.command('unmute'), 'unmute');
+  await hear(1, resume);
+
+  for (const count of [5, 24]) {
+    // Limit startup concurrency on shared Windows runners. Each sender
+    // has its own identity and microphone and never subscribes to others.
+    while (speakers.length < count) {
+      const batch = [];
+      const start = speakers.length;
+      for (let i = start; i < Math.min(start + 3, count); i++) {
+        batch.push(publisher(t, room, 'speaker-' + i, 1000 + i));
+      }
+      speakers.push(...await Promise.all(batch));
+    }
+    const from = rows.length;
+    await session.request('update', { tracks: speakers.map(({ sid }) => sid) });
+    await hear(count, from);
+    const start = events.length;
+    await until(() => statAfter(events, start, (s) => s.renderPulls > 0 && s.lastRenderPullAgeMs < 1000),
+      'active output did not pull the microphone mix');
+  }
+  await session.stop();
 });

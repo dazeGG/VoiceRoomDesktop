@@ -167,6 +167,12 @@ jobs:
         run: node --test test/electron-message-port.test.js
 
       - name: Build Windows app
+        env:
+          VOICE_ROOM_NATIVE_OWNER_V2: ${{ vars.VOICE_ROOM_NATIVE_OWNER_V2 }}
+          VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO: ${{ vars.VOICE_ROOM_EXPERIMENTAL_RAW_VIDEO }}
+          VOICE_ROOM_NATIVE_PRIVATE_V1: ${{ vars.VOICE_ROOM_NATIVE_PRIVATE_V1 }}
+          VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1: ${{ vars.VOICE_ROOM_NATIVE_PRIVATE_MEDIA_V1 }}
+          VOICE_ROOM_BUILD_MF_VIDEO: ${{ vars.VOICE_ROOM_BUILD_MF_VIDEO }}
         run: npm run ${{ needs.validate.outputs.prerelease == 'true' && 'build:win:dev' || 'build:win' }}
 
       - name: Upload Windows artifacts

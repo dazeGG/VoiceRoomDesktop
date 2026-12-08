@@ -93,15 +93,16 @@ extern "C" int voice_render_endpoint_sessions(const wchar_t* id) {
 
 using OutputCallback = void (*)(void*, const char*, const char*, bool);
 
-extern "C" bool voice_list_outputs(void* context, OutputCallback append) {
+extern "C" bool voice_list_endpoints(bool capture, void* context, OutputCallback append) {
     ComScope com;
     if (!com.usable()) return false;
     ComPtr<IMMDeviceEnumerator> enumerator;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                 IID_PPV_ARGS(&enumerator)))) return false;
+    const EDataFlow flow = capture ? eCapture : eRender;
     ComPtr<IMMDevice> default_device;
     std::wstring default_id;
-    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eCommunications, &default_device))) {
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(flow, eCommunications, &default_device))) {
         LPWSTR raw_id = nullptr;
         if (SUCCEEDED(default_device->GetId(&raw_id))) {
             default_id = raw_id;
@@ -110,7 +111,7 @@ extern "C" bool voice_list_outputs(void* context, OutputCallback append) {
     }
 
     ComPtr<IMMDeviceCollection> devices;
-    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices))) return false;
+    if (FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &devices))) return false;
     UINT count = 0;
     if (FAILED(devices->GetCount(&count))) return false;
     for (UINT index = 0; index < count; ++index) {

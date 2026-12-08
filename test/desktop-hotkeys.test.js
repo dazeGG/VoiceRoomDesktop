@@ -119,6 +119,7 @@ function createController(options = {}) {
     globalShortcut,
     isTrustedFrame: () => options.trusted !== false,
     log: { warn() {} },
+    globalPushToTalk: options.globalPushToTalk,
     nativeHotkeys: options.nativeHotkeys || null
   });
   return { controller, globalShortcut };
@@ -355,6 +356,33 @@ test('renderer send races fail closed without throwing from a global callback', 
 
   assert.doesNotThrow(() => globalShortcut.callbacks.get('Control+Shift+M')());
   assert.deepEqual([...globalShortcut.callbacks.keys()], []);
+});
+
+test('native PTT reaches main before renderer delivery and renderer failure releases it there', async () => {
+  const nativeHotkeys = createNativeHotkeysMock();
+  const sender = createSender();
+  const phases = [];
+  const deliveries = [];
+  const { controller } = createController({ nativeHotkeys, globalPushToTalk(owner, phase) {
+    assert.equal(owner, sender);
+    phases.push(phase);
+    return 17;
+  } });
+  await controller.configure(
+    { sender, senderFrame: {} },
+    { active: true, configurationId: 31, bindings: { 'push-to-talk': binding('Space') } }
+  );
+  sender.send = (channel, payload) => {
+    deliveries.push({ channel, payload, phases: [...phases] });
+    throw Error('renderer gone');
+  };
+  nativeHotkeys.emitAction('push-to-talk', 'pressed');
+  assert.deepEqual(deliveries, [{
+    channel: ACTION_CHANNEL,
+    payload: { action: 'push-to-talk', configurationId: 31, phase: 'pressed', pressId: 17 },
+    phases: ['pressed']
+  }]);
+  assert.deepEqual(phases, ['pressed', 'released']);
 });
 
 test('native helper exit releases push-to-talk, restores toggles, and publishes status', async () => {

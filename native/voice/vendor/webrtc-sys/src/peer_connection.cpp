@@ -237,8 +237,16 @@ void PeerConnection::get_stats(
 std::shared_ptr<RtpTransceiver> PeerConnection::add_transceiver(
     std::shared_ptr<MediaStreamTrack> track,
     RtpTransceiverInit init) const {
-  auto result = peer_connection_->AddTransceiver(
-      track->rtc_track(), to_native_rtp_transceiver_init(init));
+  auto options = to_native_rtp_transceiver_init(init);
+  if (track->voice_owner_microphone) {
+    for (auto& encoding : options.send_encodings) {
+      // Match browser microphone priority; cameras and shares keep their
+      // lower bandwidth share when the sender is constrained.
+      encoding.bitrate_priority = 4.0;
+      encoding.network_priority = webrtc::Priority::kHigh;
+    }
+  }
+  auto result = peer_connection_->AddTransceiver(track->rtc_track(), options);
   if (!result.ok())
     throw BridgeException(serialize_error(to_error(result.error())));
 

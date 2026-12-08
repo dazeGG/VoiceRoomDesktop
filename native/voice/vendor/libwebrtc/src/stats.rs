@@ -440,7 +440,7 @@ pub mod dictionaries {
         pub pli_count: u32,
         pub encoder_implementation: String,
         pub power_efficient_encoder: bool,
-        pub active: bool,
+        pub active: Option<bool>,
         pub scalibility_mode: String,
     }
 

@@ -1,4 +1,3 @@
-use crate::audio;
 use livekit::webrtc::stats::RtcStats;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -14,10 +13,15 @@ struct Counters {
     concealment_events: u64,
     total_samples_received: u64,
     packets_lost: i64,
+    packets_received: u64,
 }
 
 impl Counters {
     fn accumulate(&mut self, current: Self, mut previous: Self) {
+        self.packets_received += current
+            .packets_received
+            .checked_sub(previous.packets_received)
+            .unwrap_or(current.packets_received);
         if current.jitter_buffer_emitted_count < previous.jitter_buffer_emitted_count
             || current.total_samples_received < previous.total_samples_received
         {
@@ -72,6 +76,7 @@ impl ReceiverStats {
                             concealment_events: row.inbound.concealment_events,
                             total_samples_received: row.inbound.total_samples_received,
                             packets_lost: row.received.packets_lost,
+                            packets_received: row.received.packets_received,
                         };
                         // Keep the last readings after unsubscribe. A returning SSRC can
                         // either resume its counters or start at zero on SDK reconnect.
@@ -90,8 +95,6 @@ impl ReceiverStats {
         }
         let mut result = json!(self.totals);
         result["rtt"] = json!(rtt);
-        result["captureSessions"] = json!(audio::active_sessions(true));
-        result["renderSessions"] = json!(audio::active_sessions(false));
         result
     }
 }
@@ -105,9 +108,27 @@ mod tests {
             "type": "inbound-rtp", "id": id, "kind": kind, "totalSamplesReceived": samples,
             "jitterBufferDelay": samples as f64 / 100.0, "jitterBufferEmittedCount": samples,
             "concealedSamples": samples / 10, "silentConcealedSamples": samples / 20,
-            "concealmentEvents": samples / 20, "packetsLost": lost,
+            "concealmentEvents": samples / 20, "packetsLost": lost, "packetsReceived": samples / 10,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn resetting_playout_counters_does_not_report_new_arriving_packets() {
+        let mut totals = Counters::default();
+        let previous = Counters {
+            packets_received: 40,
+            total_samples_received: 480,
+            ..Default::default()
+        };
+        totals.accumulate(
+            Counters {
+                packets_received: 40,
+                ..Default::default()
+            },
+            previous,
+        );
+        assert_eq!(totals.packets_received, 0);
     }
 
     #[test]
@@ -132,6 +153,7 @@ mod tests {
         assert_eq!(reset["silentConcealedSamples"], 18);
         assert_eq!(reset["concealmentEvents"], 18);
         assert_eq!(reset["packetsLost"], 7);
+        assert_eq!(reset["packetsReceived"], 36);
         assert_eq!(reset["rtt"], Value::Null);
     }
 }

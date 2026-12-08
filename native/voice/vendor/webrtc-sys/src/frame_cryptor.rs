@@ -76,6 +76,8 @@ pub mod ffi {
         pub fn get_shared_key(self: &KeyProvider, key_index: i32) -> Result<Vec<u8>>;
 
         pub fn set_sif_trailer(&self, trailer: Vec<u8>);
+        #[cfg(feature = "voice-receive-test")]
+        pub fn test_sif_disabled(self: &KeyProvider) -> bool;
 
         pub fn set_key(
             self: &KeyProvider,
@@ -132,6 +134,7 @@ pub mod ffi {
         pub fn set_enabled(self: &FrameCryptor, enabled: bool);
 
         pub fn enabled(self: &FrameCryptor) -> bool;
+        pub fn configure_private_receiver(self: &FrameCryptor, slot: i32, generation: u64) -> bool;
 
         pub fn set_key_index(self: &FrameCryptor, index: i32);
 

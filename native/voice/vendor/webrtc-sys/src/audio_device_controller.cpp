@@ -258,6 +258,24 @@ bool AudioDeviceController::adm_playout_enabled() const {
   return adm_proxy_->playout_enabled();
 }
 
+uint64_t AudioDeviceController::receive_output_pulls(int64_t& last_pull_age_ms) const {
+  return adm_proxy_->ReceiveOutputPulls(last_pull_age_ms);
+}
+
+void AudioDeviceController::set_owner_processing(float gain, float threshold, int32_t mode) const {
+  adm_proxy_->owner_processing->gain.store(gain, std::memory_order_relaxed);
+  adm_proxy_->owner_processing->threshold.store(threshold, std::memory_order_relaxed);
+  adm_proxy_->owner_processing->noise_mode.store(mode, std::memory_order_relaxed);
+}
+
+bool AudioDeviceController::owner_input_healthy() const {
+  return adm_proxy_->OwnerInputHealthy();
+}
+
+bool AudioDeviceController::set_owner_input(bool enabled, rust::Str guid) const {
+  return adm_proxy_->SetOwnerInput(enabled, std::string(guid.data(), guid.size()));
+}
+
 bool AudioDeviceController::switch_receive_output(rust::Str guid) const {
   return adm_proxy_->SwitchReceiveOutput(std::string(guid.data(), guid.size()));
 }

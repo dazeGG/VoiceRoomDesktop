@@ -4,7 +4,7 @@ const buildHash = (process.env.VOICE_ROOM_BUILD_HASH || '').trim();
 const outputDir = (process.env.VOICE_ROOM_DIST_DIR || 'dist').trim();
 // Dev builds (prerelease tags / `--dev`) ship a lightweight artifact set with no
 // auto-update plumbing: just the macOS .dmg installers and a single portable
-// Windows .exe — matching the older releases. Stable builds add the auto-update
+// Windows .exe вЂ” matching the older releases. Stable builds add the auto-update
 // targets (mac .zip, Windows nsis installer) plus their latest*.yml + .blockmap.
 const isDevBuild = (process.env.VOICE_ROOM_DEV_BUILD || '') === '1';
 
@@ -85,6 +85,16 @@ module.exports = {
     'electron/native/voice-frames.js',
     'electron/native/voice-protocol.js',
     'electron/native/voice-ipc.js',
+    'electron/native/voice-owner.js',
+    'electron/native/voice-private.js',
+    'electron/native/voice-private-agreement.js',
+    'electron/native/voice-private-media-keys.js',
+    'electron/native/voice-private-media.js',
+    'electron/native/voice-private-media-admission.js',
+    'electron/native/voice-private-media-host.js',
+    'electron/native/private-agreement.cjs',
+    'electron/native/voice-mixed-video.js',
+    'electron/native/voice-raw-video.js',
     'electron/notifications.js',
     'electron/desktop-settings.js',
     'electron/localization/index.js',
@@ -98,6 +108,19 @@ module.exports = {
     'electron/ui/overlay.css',
     'electron/ui/overlay.html',
     'electron/ui/overlay.js',
+    'electron/ui/private-media/index.html',
+    'electron/ui/private-media/entry.js',
+    'electron/ui/private-media/endpoint.js',
+    'electron/ui/private-media/profiles.js',
+    'electron/ui/private-media/safe-capture.js',
+    'electron/ui/private-media/preload.js',
+    'electron/ui/private-media/cues.js',
+    'electron/ui/private-media/playout.js',
+    'electron/ui/private-media/desktop-audio-source.worklet.js',
+    'electron/ui/private-media/view.css',
+    'electron/ui/private-media/livekit-client.umd.js',
+    'electron/ui/private-media/livekit-client.e2ee.worker.js',
+    'electron/ui/private-media/LIVEKIT-LICENSE',
     'electron/native-capture-contract.js',
     'electron/native/capture-contract.js',
     'electron/native/capture.js',
@@ -175,10 +198,10 @@ module.exports = {
           }
         ],
     extendInfo: {
-      NSMicrophoneUsageDescription: 'VoiceRoom использует микрофон для голосового чата.',
-      NSScreenCaptureDescription: 'VoiceRoom использует запись экрана для демонстрации экрана участникам комнаты.',
-      NSAudioCaptureUsageDescription: 'VoiceRoom использует системный звук во время демонстрации экрана, если он доступен.',
-      NSCameraUsageDescription: 'VoiceRoom не использует камеру, но системный WebRTC-диалог может запросить это разрешение.'
+      NSMicrophoneUsageDescription: 'VoiceRoom РёСЃРїРѕР»СЊР·СѓРµС‚ РјРёРєСЂРѕС„РѕРЅ РґР»СЏ РіРѕР»РѕСЃРѕРІРѕРіРѕ С‡Р°С‚Р°.',
+      NSScreenCaptureDescription: 'VoiceRoom РёСЃРїРѕР»СЊР·СѓРµС‚ Р·Р°РїРёСЃСЊ СЌРєСЂР°РЅР° РґР»СЏ РґРµРјРѕРЅСЃС‚СЂР°С†РёРё СЌРєСЂР°РЅР° СѓС‡Р°СЃС‚РЅРёРєР°Рј РєРѕРјРЅР°С‚С‹.',
+      NSAudioCaptureUsageDescription: 'VoiceRoom РёСЃРїРѕР»СЊР·СѓРµС‚ СЃРёСЃС‚РµРјРЅС‹Р№ Р·РІСѓРє РІРѕ РІСЂРµРјСЏ РґРµРјРѕРЅСЃС‚СЂР°С†РёРё СЌРєСЂР°РЅР°, РµСЃР»Рё РѕРЅ РґРѕСЃС‚СѓРїРµРЅ.',
+      NSCameraUsageDescription: 'VoiceRoom РЅРµ РёСЃРїРѕР»СЊР·СѓРµС‚ РєР°РјРµСЂСѓ, РЅРѕ СЃРёСЃС‚РµРјРЅС‹Р№ WebRTC-РґРёР°Р»РѕРі РјРѕР¶РµС‚ Р·Р°РїСЂРѕСЃРёС‚СЊ СЌС‚Рѕ СЂР°Р·СЂРµС€РµРЅРёРµ.'
     }
   },
   win: {

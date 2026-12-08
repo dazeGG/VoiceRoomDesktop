@@ -12,6 +12,19 @@ function encode(frame) {
   return Buffer.concat([header, body]);
 }
 
+// 20 ms of interleaved stereo PCM16 at 48 kHz on the Windows x64 helper.
+const PLAYOUT_BYTES = 3840;
+function validPlayout(sequence, pcm) {
+  return Number.isSafeInteger(sequence) && sequence >= 1 && pcm instanceof Int16Array &&
+    pcm.byteLength === PLAYOUT_BYTES && pcm.buffer instanceof ArrayBuffer && pcm.buffer.byteLength === PLAYOUT_BYTES;
+}
+
+function encodePlayout(envelope) {
+  const { sequence, pcm } = envelope.payload;
+  if (!validPlayout(sequence, pcm)) throw new Error('bad-payload');
+  return Buffer.concat([encode({ ...envelope, payload: { sequence } }), Buffer.from(pcm.buffer)]);
+}
+
 function createDecoder(onFrame) {
   const header = Buffer.alloc(4);
   let body = null;
@@ -38,4 +51,4 @@ function createDecoder(onFrame) {
   };
 }
 
-module.exports = { createDecoder, encode, MAX_FRAME, VERSION };
+module.exports = { createDecoder, encode, encodePlayout, validPlayout, MAX_FRAME, VERSION };

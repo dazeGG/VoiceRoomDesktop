@@ -6,19 +6,30 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 
+test('sandboxed Electron copies stereo PCM through the production preload with four IPC credits', {
+  skip: process.env.VR_VOICE_TEST_ELECTRON !== '1' && 'requires local Electron'
+}, t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vr-owner-playout-'));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 }));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  require('node:child_process').execFileSync(require('electron'), ['--disable-gpu', '--mute-audio', '--user-data-dir=' + dir,
+    path.join(__dirname, 'fixtures/native-voice-playout-electron.cjs')], { cwd: dir, env, windowsHide: true, timeout: 20000 });
+});
+
 test('preload exposes native voice only with the origin marker and primary-frame authorization', async () => {
   const preloadPath = path.join(__dirname, '..', 'electron', 'preload.js');
   const source = fs.readFileSync(preloadPath, 'utf8');
   const origin = 'https://voiceroom.ru';
 
-  function load({ enabled = true, location = origin, mainFrame = true, authorized = true } = {}) {
+  function load({ enabled = true, location = origin, mainFrame = true, authorized = true, owner = false } = {}) {
     const exposed = new Map();
     const listeners = new Map();
     const requests = [];
     vm.runInNewContext(source, {
       document: {},
       process: {
-        argv: enabled ? [`--voice-room-native-voice-origin=${origin}`] : [],
+        argv: enabled ? [`--voice-room-native-voice-origin=${origin}`, ...(owner ? ['--voice-room-defer-mic-warmup'] : [])] : [],
         isMainFrame: mainFrame
       },
       require: () => ({
@@ -36,7 +47,8 @@ test('preload exposes native voice only with the origin marker and primary-frame
           }
         }
       }),
-      window: { location: { origin: location }, addEventListener() {} }
+      navigator: { mediaDevices: { getUserMedia: () => { throw new Error('unexpected mic warmup'); } } },
+      window: { location: { origin: location }, addEventListener(name, fn) { listeners.set(name, fn); } }
     }, { filename: preloadPath });
     return { bridge: exposed.get('voiceRoomDesktopNativeVoice'), listeners, requests };
   }
@@ -46,18 +58,24 @@ test('preload exposes native voice only with the origin marker and primary-frame
     assert.equal(load(options).bridge, undefined);
   }
   const { bridge, listeners, requests } = load();
+  const gated = load({ owner: true });
+  gated.listeners.get('DOMContentLoaded')();
+  assert.equal(gated.requests.some(([channel]) => channel === 'desktop-audio:ensure-media-access'), false);
   const command = { callId: 'call' };
   await bridge.getCapability();
   await bridge.listOutputs();
   await bridge.start(command);
   await bridge.update(command);
   await bridge.stop(command);
+  const fallback = { ...command, reason: 'unsupported_output' };
+  await bridge.stopWithReason(fallback);
   assert.deepEqual(requests, [
     ['desktop-native-voice:get-capability'],
     ['desktop-native-voice:list-outputs'],
     ['desktop-native-voice:start', command],
     ['desktop-native-voice:update', command],
-    ['desktop-native-voice:stop', command]
+    ['desktop-native-voice:stop', command],
+    ['desktop-native-voice:stop', fallback]
   ]);
   const seen = [];
   const unsubscribe = bridge.onEvent((event) => seen.push(event));

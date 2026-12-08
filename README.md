@@ -273,6 +273,8 @@ The configured VoiceRoom site can call `await window.voiceRoomDesktopLoad.read()
 
 The shell exposes these readings locally. The hosted app can aggregate them into percentiles through its own analytics.
 
+The [Windows native voice benchmark](docs/native-voice-performance.md) measures the full isolated client process tree, including native helpers, alongside SFU CPU, memory and media traffic.
+
 ### Idle memory watchdog
 
 Every five minutes, the shell checks the total working set of its Electron processes. Two consecutive samples above 4,096 MB can trigger a silent restart. VoiceRoom must have been running for at least one hour, the system must have been idle for at least 30 minutes, and no call, capture, or update may be in progress. A downloaded update awaiting installation also blocks the watchdog.

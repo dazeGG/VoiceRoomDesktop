@@ -88,6 +88,12 @@ const env = {
 
 run(process.execPath, [electronBuilderCli, '--config', 'electron-builder.config.js', '--publish', 'never', ...targets], { env });
 
+if (process.platform === 'win32' && process.arch === 'x64' &&
+    (!targets.length || targets.includes('--win') || targets.includes('win'))) {
+  const resources = path.join(rootDir, env.VOICE_ROOM_DIST_DIR || 'dist', 'win-unpacked', 'resources');
+  run(process.execPath, [path.join(rootDir, 'scripts', 'verify-native-voice-package.js'), resources], { env });
+}
+
 if (process.platform === 'win32' && env.VOICE_ROOM_NATIVE_CAPTURE_SMOKE === '1') {
   const packagedHelperPath = path.join(
     rootDir,

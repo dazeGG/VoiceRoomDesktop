@@ -630,6 +630,8 @@ if (!gotLock) {
     stopPerformanceLog?.();
     backgroundUpdates?.dispose();
     updateBridge.dispose();
+    // Report the day's use now; the send is not awaited, the queue is saved anyway.
+    desktopStatistics.finalize();
     desktopStatistics.dispose();
   });
 

@@ -19,6 +19,10 @@ const RETRY_BASE_MS = 30_000;
 const RETRY_MAX_MS = 30 * 60_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const QUEUE_LIMIT = 200;
+// Files an earlier version of the app already wrote to userData. A statistics
+// state file missing next to one of them means an upgrade, not a first launch.
+const WINDOW_STATE_FILE = 'window-state.json';
+const SETTINGS_KEYS_OF_NEW_INSTALL = ['locale', 'anonymousStatistics'];
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
@@ -35,17 +39,26 @@ function moscowDate(ms) {
 }
 
 function emptyState() {
-  return { activationAcknowledged: false, daily: null, installationId: null, lastVersion: '', queue: [] };
+  return {
+    activationAcknowledged: false,
+    activationEligible: true,
+    daily: null,
+    finalizedDate: '',
+    installationId: null,
+    lastVersion: '',
+    queue: []
+  };
 }
 
 function sanitizeDaily(value) {
   if (!value || typeof value !== 'object') return null;
-  if (typeof value.date !== 'string' || typeof value.observedAt !== 'string') return null;
+  if (typeof value.date !== 'string' || !Number.isFinite(Date.parse(value.observedAt))) return null;
   const daily = {
     date: value.date,
     observedAt: value.observedAt,
-    signalAt: typeof value.signalAt === 'string' ? value.signalAt : null
+    signalAt: value.signalAt == null ? null : value.signalAt
   };
+  if (daily.signalAt !== null && !Number.isFinite(Date.parse(daily.signalAt))) return null;
   for (const flag of DAILY_FLAGS) daily[flag] = value[flag] === true;
   return daily;
 }
@@ -81,33 +94,56 @@ function createDesktopStatistics({
   let attempt = 0;
   let flushing = null;
   let disposed = false;
+  let enabled = null;
+  // A state file that exists but cannot be read: collect nothing, write nothing.
+  let storageLocked = false;
+  let priorInstall = false;
 
   function statePath() {
     return path.join(getUserDataPath(), STATE_FILE);
   }
 
   function isEnabled() {
+    if (storageLocked) return false;
+    if (enabled === null) {
+      try {
+        enabled = settingsStore.read()[SETTING_KEY] !== false;
+      } catch {
+        enabled = true;
+      }
+    }
+    return enabled;
+  }
+
+  function detectPriorInstall() {
     try {
-      return settingsStore.read()[SETTING_KEY] !== false;
+      if (fs.existsSync(path.join(getUserDataPath(), WINDOW_STATE_FILE))) return true;
+      return Object.keys(settingsStore.read()).some((key) => !SETTINGS_KEYS_OF_NEW_INSTALL.includes(key));
     } catch {
-      return true;
+      return false;
     }
   }
 
   function load() {
     if (state) return state;
     let stored = null;
+    state = emptyState();
     try {
       stored = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
-    } catch {
+    } catch (error) {
       stored = null;
+      if (error?.code === 'ENOENT') priorInstall = detectPriorInstall();
+      // Only a missing, empty or unparsable file is reset storage; any other
+      // read error (a locked file, no access) may be transient.
+      else if (error?.name !== 'SyntaxError') storageLocked = true;
     }
-    state = emptyState();
     // Anything unreadable counts as reset storage: a new installation follows.
     if (stored && typeof stored === 'object' && UUID_V4.test(stored.installationId ?? '')) {
       state.installationId = stored.installationId;
       state.lastVersion = typeof stored.lastVersion === 'string' ? stored.lastVersion : '';
       state.activationAcknowledged = stored.activationAcknowledged === true;
+      state.activationEligible = stored.activationEligible !== false;
+      state.finalizedDate = typeof stored.finalizedDate === 'string' ? stored.finalizedDate : '';
       state.queue = sanitizeQueue(stored.queue);
       state.daily = sanitizeDaily(stored.daily);
     }
@@ -115,12 +151,18 @@ function createDesktopStatistics({
   }
 
   function save() {
-    if (!state?.installationId) return;
+    if (!state?.installationId || storageLocked) return;
     try {
       const target = statePath();
       const tempPath = `${target}.tmp`;
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(tempPath, JSON.stringify(state));
+      const fd = fs.openSync(tempPath, 'w');
+      try {
+        fs.writeFileSync(fd, JSON.stringify(state));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
       fs.renameSync(tempPath, target);
     } catch (error) {
       log.warn?.('Failed to write desktop statistics:', error);
@@ -184,7 +226,8 @@ function createDesktopStatistics({
       finishDaily();
       changed = true;
     }
-    if (!state.daily) {
+    // The date was already reported at quit: no second summary for it.
+    if (!state.daily && state.finalizedDate !== today) {
       const flags = Object.fromEntries(DAILY_FLAGS.map((flag) => [flag, false]));
       state.daily = { date: today, observedAt: new Date(at).toISOString(), signalAt: null, ...flags };
       changed = true;
@@ -201,6 +244,7 @@ function createDesktopStatistics({
     if (current && current.date === moscowDate(now()) && wanted.every((flag) => current[flag])) return;
     if (!prepareDaily()) return;
     const daily = state.daily;
+    if (!daily) return;
     let changed = false;
     for (const flag of wanted) {
       if (daily[flag]) continue;
@@ -221,6 +265,7 @@ function createDesktopStatistics({
   function scheduleRetry(response) {
     const delay = retryDelay(response);
     attempt += 1;
+    if (disposed) return;
     retryTimer = timers.setTimeout(() => {
       retryTimer = null;
       flush().catch((error) => log.warn?.('Desktop statistics send failed:', error));
@@ -237,6 +282,8 @@ function createDesktopStatistics({
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
+      // Only the status matters; release the body.
+      Promise.resolve(response?.body?.cancel?.()).catch(() => {});
       return response ?? null;
     } catch {
       return null;
@@ -270,7 +317,6 @@ function createDesktopStatistics({
         continue;
       }
       const response = await post(head.payload);
-      if (disposed) return;
       // Turned off while the request was in flight: nothing more is kept.
       if (!isEnabled()) {
         dropPending();
@@ -324,7 +370,9 @@ function createDesktopStatistics({
         state.installationId = randomUUID();
         state.lastVersion = '';
         state.activationAcknowledged = false;
-        enqueue('first_launch', at);
+        // An upgrade is not a first launch and cannot pair a first sign-in.
+        state.activationEligible = !priorInstall;
+        if (!priorInstall) enqueue('first_launch', at);
       }
       if (state.lastVersion && state.lastVersion !== version) enqueue('version_update', at);
       enqueue('launch', at);
@@ -340,9 +388,15 @@ function createDesktopStatistics({
     }
   }
 
-  function setEnabled(enabled) {
-    const next = enabled === true;
-    settingsStore.patch({ [SETTING_KEY]: next });
+  function setEnabled(value) {
+    const next = value === true;
+    try {
+      settingsStore.patch({ [SETTING_KEY]: next });
+    } catch (error) {
+      log.warn?.('Failed to save the statistics setting:', error);
+      return isEnabled();
+    }
+    enabled = next;
     if (!next) {
       load();
       dropPending();
@@ -360,7 +414,30 @@ function createDesktopStatistics({
   function pendingActivation() {
     if (!isEnabled()) return null;
     load();
-    return state.installationId && !state.activationAcknowledged ? state.installationId : null;
+    if (storageLocked || !state.installationId || !state.activationEligible || state.activationAcknowledged) return null;
+    // The server answers 503 until first_launch arrived: do not wait out a backoff.
+    if (state.queue.some((entry) => entry.payload.kind === 'first_launch')) {
+      if (retryTimer) timers.clearTimeout(retryTimer);
+      retryTimer = null;
+      attempt = 0;
+      scheduleFlush();
+    }
+    return state.installationId;
+  }
+
+  /** At quit: report the current date if it saw use, then try one send without waiting. */
+  function finalize() {
+    try {
+      if (!state?.installationId || !isEnabled() || !state.daily) return;
+      const { daily } = state;
+      if (daily.date !== moscowDate(now()) || !DAILY_FLAGS.some((flag) => daily[flag])) return;
+      finishDaily();
+      state.finalizedDate = daily.date;
+      save();
+      scheduleFlush();
+    } catch (error) {
+      log.warn?.('Desktop statistics finalize failed:', error);
+    }
   }
 
   function completeActivation(installationId) {
@@ -400,6 +477,7 @@ function createDesktopStatistics({
     completeActivation,
     configureIpc,
     dispose,
+    finalize,
     flush,
     isEnabled,
     observe,

@@ -20,18 +20,27 @@ const ISO_MS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function memoryFs() {
   const files = new Map();
+  const calls = [];
   return {
+    calls,
     files,
+    closeSync() {},
+    existsSync: (file) => files.has(file),
+    fsyncSync(handle) { calls.push(`fsync ${handle.file}`); },
     mkdirSync() {},
+    openSync: (file) => ({ file }),
     readFileSync(file) {
       if (!files.has(file)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       return files.get(file);
     },
     renameSync(from, to) {
+      calls.push(`rename ${from}`);
       files.set(to, files.get(from));
       files.delete(from);
     },
-    writeFileSync(file, data) {
+    writeFileSync(target, data) {
+      const file = typeof target === 'object' ? target.file : target;
+      calls.push(`write ${file}`);
       files.set(file, String(data));
     }
   };
@@ -227,12 +236,9 @@ describe('desktop statistics lifecycle facts', () => {
 
   it('writes the state atomically through a temporary file', () => {
     const h = createHarness();
-    const writes = [];
-    const original = h.fs.writeFileSync;
-    h.fs.writeFileSync = (file, data) => { writes.push(file); original(file, data); };
     h.create().start();
-    assert.ok(writes.length > 0);
-    assert.ok(writes.every((file) => file.endsWith('.tmp')));
+    const temp = `/userData/${STATE_FILE}.tmp`;
+    assert.deepEqual(h.fs.calls.slice(-3), [`write ${temp}`, `fsync ${temp}`, `rename ${temp}`]);
     assert.deepEqual([...h.fs.files.keys()], [`/userData/${STATE_FILE}`]);
   });
 });
@@ -332,7 +338,7 @@ describe('desktop statistics setting and activation', () => {
     h.create({
       fetch: async (url, init) => {
         h.requests.push({ url, init, body: JSON.parse(init.body) });
-        h.settings.anonymousStatistics = false;
+        h.statistics.setEnabled(false);
         return { status: 503, headers: new Map() };
       }
     }).start();
@@ -456,5 +462,135 @@ describe('desktop statistics tray toggle', () => {
     item.click();
     controller.setStatisticsToggle({ isChecked: () => checked, toggle: () => {} });
     assert.equal(template.find((entry) => entry.type === 'checkbox').checked, false);
+  });
+});
+
+describe('desktop statistics review fixes', () => {
+  it('reports the last day of use at quit once, without a second summary for that date', async () => {
+    const h = createHarness({ start: Date.parse('2026-12-10T10:00:00.000Z') });
+    h.create().start();
+    await h.statistics.flush();
+    h.requests.length = 0;
+    h.responses.push(new Error('offline'));
+    h.clock = Date.parse('2026-12-10T11:00:00.000Z');
+    h.statistics.observe({ shellVisible: true });
+    h.statistics.finalize();
+    await h.statistics.flush();
+    const queued = h.storedState().queue.filter((entry) => entry.payload.kind === 'daily_use');
+    assert.equal(queued.length, 1);
+    assert.equal(h.storedState().finalizedDate, '2026-12-10');
+    assert.equal(h.requests.filter((request) => request.body.kind === 'daily_use').length, 1);
+
+    h.clock = Date.parse('2026-12-10T18:00:00.000Z');
+    h.create().start();
+    h.statistics.observe({ trustedUsage: true });
+    h.clock = Date.parse('2026-12-11T10:00:00.000Z');
+    h.statistics.tick();
+    await h.statistics.flush();
+    const all = h.requests.filter((request) => request.body.kind === 'daily_use');
+    assert.equal(all.every((request) => request.body.factId === queued[0].payload.factId), true);
+  });
+
+  it('keeps an all-false summary pending at quit', async () => {
+    const h = createHarness();
+    h.create().start();
+    await h.statistics.flush();
+    h.requests.length = 0;
+    h.statistics.finalize();
+    await h.statistics.flush();
+    assert.equal(h.requests.length, 0);
+    assert.ok(h.storedState().daily);
+    assert.equal(h.storedState().finalizedDate, '');
+  });
+
+  it('does not regenerate the installation id after a transient read error', async () => {
+    const h = createHarness();
+    h.create().start();
+    await h.statistics.flush();
+    const before = h.fs.files.get(`/userData/${STATE_FILE}`);
+    const read = h.fs.readFileSync;
+    h.fs.readFileSync = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+    h.requests.length = 0;
+    h.fs.calls.length = 0;
+    h.create().start();
+    h.statistics.observe({ trustedUsage: true });
+    await h.statistics.flush();
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.fs.calls.length, 0);
+    assert.equal(h.statistics.pendingActivation(), null);
+    h.fs.readFileSync = read;
+    assert.equal(h.fs.files.get(`/userData/${STATE_FILE}`), before);
+
+    h.fs.files.set(`/userData/${STATE_FILE}`, '');
+    h.create().start();
+    await h.statistics.flush();
+    assert.equal(h.requests[0].body.kind, 'first_launch');
+  });
+
+  it('does not report first_launch or allow activation for an upgraded installation', async () => {
+    for (const prior of [
+      (h) => h.fs.files.set('/userData/window-state.json', '{}'),
+      (h) => { h.settings.autostart = true; }
+    ]) {
+      const h = createHarness();
+      prior(h);
+      h.create().start();
+      await h.statistics.flush();
+      assert.deepEqual(kinds(h.requests), ['launch']);
+      assert.equal(h.statistics.pendingActivation(), null);
+      h.create().start();
+      assert.equal(h.statistics.pendingActivation(), null);
+    }
+    const fresh = createHarness();
+    fresh.settings.locale = 'ru';
+    fresh.create().start();
+    await fresh.statistics.flush();
+    assert.deepEqual(kinds(fresh.requests), ['first_launch', 'launch']);
+    assert.match(fresh.statistics.pendingActivation(), UUID_V4);
+  });
+
+  it('sends a queued first_launch at once when activation is requested', async () => {
+    const h = createHarness();
+    h.responses.push({ status: 503, headers: new Map() });
+    h.create().start();
+    await h.statistics.flush();
+    assert.equal(h.requests.length, 1);
+    const timer = h.timers.at(-1);
+    assert.equal(timer.cleared, false);
+    h.statistics.pendingActivation();
+    await h.statistics.flush();
+    assert.equal(timer.cleared, true);
+    assert.deepEqual(kinds(h.requests), ['first_launch', 'first_launch', 'launch']);
+  });
+
+  it('reads the setting once and drops a summary with an invalid time', async () => {
+    const h = createHarness();
+    let reads = 0;
+    const read = h.settingsStore.read;
+    h.settingsStore.read = () => { reads += 1; return read(); };
+    h.create().start();
+    await h.statistics.flush();
+    const baseline = reads;
+    for (let i = 0; i < 20; i += 1) h.statistics.observe({ trustedUsage: i > 10 });
+    await h.statistics.flush();
+    assert.equal(reads, baseline);
+
+    const state = h.storedState();
+    state.daily.observedAt = 'garbage';
+    h.fs.files.set(`/userData/${STATE_FILE}`, JSON.stringify(state));
+    h.create().start();
+    assert.notEqual(h.storedState().daily.observedAt, 'garbage');
+  });
+
+  it('keeps the setting when saving it fails and releases response bodies', async () => {
+    const h = createHarness();
+    let cancelled = 0;
+    h.responses.push({ status: 200, headers: new Map(), body: { cancel: async () => { cancelled += 1; } } });
+    h.create().start();
+    await h.statistics.flush();
+    assert.equal(cancelled, 1);
+    h.settingsStore.patch = () => { throw new Error('disk full'); };
+    assert.doesNotThrow(() => h.statistics.setEnabled(false));
+    assert.equal(h.statistics.isEnabled(), true);
   });
 });

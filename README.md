@@ -251,6 +251,9 @@ The shell reports a few lifecycle facts to `POST /api/metrics/desktop/lifecycle`
 - Only packaged builds send (set `VOICE_ROOM_STATISTICS=1` to try it from a checkout).
 - The tray item «Отправлять анонимную статистику» (macOS: the app menu) is on by default. Turning it off drops the queue and the pending daily summary and stops collecting; turning it on again does not reconstruct anything.
 - `daily_use` flags: `shellVisible` (main window visible), `inCall` (a call or push-to-talk is active), `trustedUsage` (the main window was focused or typed into on the hosted app, or a call/push-to-talk was active).
+- An installation that existed before statistics (a `window-state.json`, or settings beyond the language) does not report `first_launch` and is not eligible for activation: `pendingActivation()` returns null for it. `launch`, `version_update` and `daily_use` still work.
+- A state file that exists but cannot be read (locked, no access) turns statistics off for that run and is never overwritten; only a missing, empty or unparsable file starts a new installation.
+- At quit, a summary with at least one true flag is queued for the current date and sent once without waiting; that date gets no second summary. An all-false summary stays pending.
 - The hosted app reads `window.voiceRoomDesktopStatistics.pendingActivation()` and `completeActivation(id)` to pair the installation with its first sign-in. The bridge exists only for the trusted origin in the main frame.
 
 ## Window size and position

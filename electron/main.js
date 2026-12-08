@@ -8,6 +8,7 @@ const { configureDesktopAttentionIpc } = require('./attention');
 const { createAppIconController } = require('./app-icon');
 const { createAutostartController } = require('./autostart');
 const { createDesktopSettingsStore } = require('./desktop-settings');
+const { createDesktopStatistics } = require('./statistics');
 const { createLocaleController, t } = require('./localization');
 const { createCallControlsController } = require('./call-controls');
 const { createOverlayController } = require('./overlay');
@@ -281,6 +282,30 @@ desktopHotkeys.onVoiceActiveChange((active) => keepAwake.setVoiceActive(active))
 
 const autostart = createAutostartController({ app, fs, log, path });
 const desktopSettings = createDesktopSettingsStore({ app, fs, log, path });
+// Statistics go only from packaged builds (or on request), so development runs
+// never feed a real server's numbers.
+const desktopStatistics = createDesktopStatistics({
+  fs,
+  path,
+  getUserDataPath: () => app.getPath('userData'),
+  settingsStore: desktopSettings,
+  // net.fetch honours `credentials: 'omit'`; load it lazily, it needs app ready.
+  fetch: (url, init) => require('electron').net.fetch(url, init),
+  origin: app.isPackaged || process.env.VOICE_ROOM_STATISTICS === '1' ? TRUSTED_ORIGIN : '',
+  version: app.getVersion(),
+  randomUUID: () => require('node:crypto').randomUUID(),
+  sample: () => ({ shellVisible: windowLifecycle.isMainWindowVisible(), inCall: isVoiceActive() }),
+  log
+});
+const statisticsToggle = {
+  isChecked: () => desktopStatistics.isEnabled(),
+  toggle: () => {
+    desktopStatistics.setEnabled(!desktopStatistics.isEnabled());
+    windowLifecycle.setStatisticsToggle(statisticsToggle);
+    configureMacApplicationMenu({ menu: Menu, statisticsToggle });
+  }
+};
+windowLifecycle.setStatisticsToggle(statisticsToggle);
 const localeController = createLocaleController({
   app, settingsStore: desktopSettings, getWindows: () => BrowserWindow.getAllWindows(), isTrustedFrame, log
 });
@@ -309,6 +334,13 @@ const syncVoiceBackgroundThrottling = () => {
 };
 desktopHotkeys.onVoiceActiveChange(syncVoiceBackgroundThrottling);
 callControls.onStateChange(syncVoiceBackgroundThrottling);
+// A call, or a push-to-talk key held in a game, is deliberate use of the app.
+desktopHotkeys.onVoiceActiveChange((active) => {
+  if (active) desktopStatistics.observe({ inCall: true, trustedUsage: true });
+});
+callControls.onStateChange((state) => {
+  if (state.active) desktopStatistics.observe({ inCall: true, trustedUsage: true });
+});
 const overlay = createOverlayController({
   BrowserWindow,
   app,
@@ -346,7 +378,7 @@ const callSurfaces = createCallSurfaces({
 callControls.onStateChange((state) => callSurfaces.apply(state));
 localeController.subscribe(() => {
   windowLifecycle.refreshLocale();
-  configureMacApplicationMenu({ menu: Menu });
+  configureMacApplicationMenu({ menu: Menu, statisticsToggle });
   callSurfaces.apply(callControls.getState());
   const update = backgroundUpdates?.getState?.();
   if (update?.phase === 'ready') {
@@ -462,6 +494,21 @@ function openAdmin(url) {
   });
 }
 
+// The shell being visible, and the user focusing or typing into the hosted app,
+// are the "deliberate use" signals of the daily summary.
+function attachStatisticsSignals(window) {
+  const isHostedApp = () => isTrustedUrl(window.webContents.getURL?.() || '');
+  const visible = () => desktopStatistics.observe({ shellVisible: window.isVisible() });
+  window.on('show', visible);
+  window.on('restore', visible);
+  window.on('focus', () => {
+    if (isHostedApp()) desktopStatistics.observe({ shellVisible: true, trustedUsage: true });
+  });
+  window.webContents.on('before-input-event', () => {
+    if (isHostedApp()) desktopStatistics.observe({ trustedUsage: true });
+  });
+}
+
 const startupTimings = createStartupTimings();
 const appBootstrap = createAppBootstrap({
   openAdmin,
@@ -493,8 +540,11 @@ const appBootstrap = createAppBootstrap({
   desktopLayoutCss: DESKTOP_LAYOUT_CSS,
   previewEnabled: PICKER_PREVIEW_ENABLED,
   startupTimings,
-  mainWindowArguments: nativeVoice ? [`--voice-room-native-voice-origin=${TRUSTED_ORIGIN}`,
-    ...(enableVoiceOwner || enablePrivateVoice ? ['--voice-room-defer-mic-warmup'] : [])] : [],
+  mainWindowArguments: [
+    ...(TRUSTED_ORIGIN && TRUSTED_ORIGIN !== 'null' ? [`--voice-room-statistics-origin=${TRUSTED_ORIGIN}`] : []),
+    ...(nativeVoice ? [`--voice-room-native-voice-origin=${TRUSTED_ORIGIN}`,
+      ...(enableVoiceOwner || enablePrivateVoice ? ['--voice-room-defer-mic-warmup'] : [])] : [])
+  ],
   canBrowserCapture: () => nativeVoice?.canBrowserCapture() !== false,
   onMainWindowCreated: (window) => {
     nativeVoice?.attachWindow(window);
@@ -504,6 +554,7 @@ const appBootstrap = createAppBootstrap({
     updateBridge.attachWindow(window);
     deepLinks.attachWindow(window);
     callSurfaces.attachWindow(window);
+    attachStatisticsSignals(window);
     overlay.attachMainWindow(window);
     installContextMenu(window, { Menu, clipboard, log });
     configureSpellChecker(window.webContents.session, { log });
@@ -579,6 +630,7 @@ if (!gotLock) {
     stopPerformanceLog?.();
     backgroundUpdates?.dispose();
     updateBridge.dispose();
+    desktopStatistics.dispose();
   });
 
   function resolveInitialStartHidden() {
@@ -659,7 +711,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     startupTimings.mark('appReadyMs');
     localeController.initialize();
-    configureMacApplicationMenu({ menu: Menu });
+    configureMacApplicationMenu({ menu: Menu, statisticsToggle });
     localeController.configureIpc(ipcMain);
     // Process-wide IPC handlers and power-monitor listeners must be installed
     // once. On macOS, closing the last window keeps the app alive and a later
@@ -696,6 +748,7 @@ if (!gotLock) {
       systemEvents.installPowerMonitor(powerMonitor);
       systemEvents.configureIpc({ ipcMain, isTrustedFrame });
       updateBridge.configureIpc({ ipcMain, isTrustedFrame });
+      desktopStatistics.configureIpc({ ipcMain, isTrustedFrame });
       autostart.configureIpc({ ipcMain, isTrustedFrame });
       appIcon.configureIpc({ ipcMain, isTrustedFrame });
       callControls.configureIpc({ ipcMain, isTrustedFrame });
@@ -709,6 +762,8 @@ if (!gotLock) {
       return;
     }
 
+    // Local bookkeeping and a detached send: never waits on the network.
+    desktopStatistics.start();
     launchApplication({ startHidden: resolveInitialStartHidden() }).catch((error) => {
       log.error('Application launch failed:', error);
       app.quit();

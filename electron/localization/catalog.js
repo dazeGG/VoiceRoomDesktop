@@ -5,7 +5,7 @@
     ru: {
       unread: 'Непрочитанных: {count}', micOn: 'Включить микрофон', micOff: 'Выключить микрофон',
       soundOn: 'Включить звук', soundOff: 'Выключить звук', leave: 'Отключиться', inCall: 'VoiceRoom — в звонке',
-      open: 'Открыть VoiceRoom', diagnostics: 'Диагностика', openLogs: 'Открыть папку логов',
+      open: 'Открыть VoiceRoom', diagnostics: 'Диагностика', anonymousStatistics: 'Отправлять анонимную статистику', openLogs: 'Открыть папку логов',
       copySystem: 'Скопировать информацию о системе', quit: 'Выход', restartUpdate: 'Обновить и перезапустить',
       installUpdate: 'Установить обновление', installVersion: 'Установить обновление {version}',
       followLink: 'Перейти', cancel: 'Отмена', linkDetail: 'Текущий звонок прервётся.', linkQuestion: 'Перейти по ссылке?',
@@ -44,7 +44,7 @@
     en: {
       unread: 'Unread: {count}', micOn: 'Unmute microphone', micOff: 'Mute microphone',
       soundOn: 'Enable sound', soundOff: 'Mute sound', leave: 'Disconnect', inCall: 'VoiceRoom — in a call',
-      open: 'Open VoiceRoom', diagnostics: 'Diagnostics', openLogs: 'Open logs folder',
+      open: 'Open VoiceRoom', diagnostics: 'Diagnostics', anonymousStatistics: 'Send anonymous statistics', openLogs: 'Open logs folder',
       copySystem: 'Copy system information', quit: 'Quit', restartUpdate: 'Update and restart',
       installUpdate: 'Install update', installVersion: 'Install update {version}',
       followLink: 'Open', cancel: 'Cancel', linkDetail: 'Your current call will end.', linkQuestion: 'Open this link?',
@@ -83,7 +83,7 @@
     fr: {
       unread: 'Non lus : {count}', micOn: 'Activer le microphone', micOff: 'Couper le microphone',
       soundOn: 'Activer le son', soundOff: 'Couper le son', leave: 'Se déconnecter', inCall: 'VoiceRoom — en appel',
-      open: 'Ouvrir VoiceRoom', diagnostics: 'Diagnostic', openLogs: 'Ouvrir le dossier des journaux',
+      open: 'Ouvrir VoiceRoom', diagnostics: 'Diagnostic', anonymousStatistics: 'Envoyer des statistiques anonymes', openLogs: 'Ouvrir le dossier des journaux',
       copySystem: 'Copier les informations système', quit: 'Quitter', restartUpdate: 'Mettre à jour et redémarrer',
       installUpdate: 'Installer la mise à jour', installVersion: 'Installer la mise à jour {version}',
       followLink: 'Ouvrir', cancel: 'Annuler', linkDetail: 'Votre appel actuel sera interrompu.', linkQuestion: 'Ouvrir ce lien ?',

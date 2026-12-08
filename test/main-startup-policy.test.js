@@ -215,10 +215,13 @@ for (const { name, isPackaged = false, channel, platform, arch, enabled, overrid
 
     require(mainPath);
     assert.equal(bootstrap.appUrl, appUrl);
-    assert.deepEqual(bootstrap.mainWindowArguments, enabled ? [
-      `--voice-room-native-voice-origin=${origin}`,
-      ...(nativeVoice?.privateCall || (nativeVoice?.owner && ownerOverride !== '0') ? ['--voice-room-defer-mic-warmup'] : [])
-    ] : []);
+    assert.deepEqual(bootstrap.mainWindowArguments, [
+      `--voice-room-statistics-origin=${origin}`,
+      ...(enabled ? [
+        `--voice-room-native-voice-origin=${origin}`,
+        ...(nativeVoice?.privateCall || (nativeVoice?.owner && ownerOverride !== '0') ? ['--voice-room-defer-mic-warmup'] : [])
+      ] : [])
+    ]);
     assert.equal(Boolean(bridge), Boolean(enabled));
     assert.equal(supervisorLoads, 0);
     assert.equal(helperLookups, 0);
@@ -399,7 +402,7 @@ test('main process installs IPC services once when macOS recreates its window', 
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.equal(launchCalls, 1);
-    assert.equal(handleCalls, 36);
+    assert.equal(handleCalls, 38);
     assert.deepEqual([...handledChannels].sort(), [
       'desktop-app-icon:get',
       'desktop-app-icon:set-theme',
@@ -429,6 +432,8 @@ test('main process installs IPC services once when macOS recreates its window', 
       'desktop-overlay:set-settings',
       'desktop-overlay:set-snapshot',
       'desktop-overlay:set-suspended',
+      'desktop-statistics:complete-activation',
+      'desktop-statistics:pending-activation',
       'desktop-system:get-state',
       'desktop-update:get-state',
       'desktop-update:install',
@@ -452,7 +457,7 @@ test('main process installs IPC services once when macOS recreates its window', 
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.equal(launchCalls, 3);
-    assert.equal(handleCalls, 36);
+    assert.equal(handleCalls, 38);
   } finally {
     delete require.cache[require.resolve(mainPath)];
     Module._load = originalLoad;

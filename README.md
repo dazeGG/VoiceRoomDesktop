@@ -244,6 +244,18 @@ The HUD never takes input: every click goes to the game, and there is no overlay
 
 The shell releases the overlay window after two continuous minutes hidden or as soon as the call ends. It recreates the window when needed and restores the current participants, settings, and language.
 
+## Anonymous statistics
+
+The shell reports a few lifecycle facts to `POST /api/metrics/desktop/lifecycle` on the app origin (wire rules: `docs/METRICS.md` in the VoiceRoom repo): `first_launch`, `launch`, `version_update` and one `daily_use` summary per Moscow date. State lives in `userData/desktop-statistics.json`: a random installation ID (a new one after the storage is reset) and a persistent send queue. Facts older than 7 days are dropped; sends retry with backoff on network errors, `429` and `5xx` with the same payload and are dropped on any other response. Requests carry no cookies and never block launch, sign-in, updates or calls.
+
+- Only packaged builds send (set `VOICE_ROOM_STATISTICS=1` to try it from a checkout).
+- The tray item «Отправлять анонимную статистику» (macOS: the app menu) is on by default. Turning it off drops the queue and the pending daily summary and stops collecting; turning it on again does not reconstruct anything.
+- `daily_use` flags: `shellVisible` (main window visible), `inCall` (a call or push-to-talk is active), `trustedUsage` (the main window was focused or typed into on the hosted app, or a call/push-to-talk was active).
+- An installation that existed before statistics (a `window-state.json`, or settings beyond the language) does not report `first_launch` and is not eligible for activation: `pendingActivation()` returns null for it. `launch`, `version_update` and `daily_use` still work.
+- A state file that exists but cannot be read (locked, no access) turns statistics off for that run and is never overwritten; only a missing, empty or unparsable file starts a new installation.
+- At quit, a summary with at least one true flag is queued for the current date and sent once without waiting; that date gets no second summary. An all-false summary stays pending.
+- The hosted app reads `window.voiceRoomDesktopStatistics.pendingActivation()` and `completeActivation(id)` to pair the installation with its first sign-in. The bridge exists only for the trusted origin in the main frame.
+
 ## Window size and position
 
 The main window reopens with its last size, position and maximized state (stored in `window-state.json` in the user data folder). Fullscreen is not restored. When the saved position is no longer visible — a disconnected monitor, a smaller display — the window keeps its size (shrunk to fit if needed) and is centered on the primary display.

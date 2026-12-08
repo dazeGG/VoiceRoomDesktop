@@ -10,13 +10,16 @@ function disableWindowsApplicationMenu({ menu, platform = process.platform } = {
   return true;
 }
 
-function configureMacApplicationMenu({ menu, platform = process.platform } = {}) {
+function configureMacApplicationMenu({ menu, platform = process.platform, statisticsToggle = null } = {}) {
   if (platform !== 'darwin' || !menu?.setApplicationMenu || !menu?.buildFromTemplate) return false;
   const item = (role, key) => ({ role, label: t(key) });
   const separator = { type: 'separator' };
   menu.setApplicationMenu(menu.buildFromTemplate([
     { label: 'VoiceRoom', submenu: [item('about', 'about'), separator, item('services', 'services'), separator,
-      item('hide', 'hide'), item('hideOthers', 'hideOthers'), item('unhide', 'showAll'), separator, item('quit', 'quit')] },
+      item('hide', 'hide'), item('hideOthers', 'hideOthers'), item('unhide', 'showAll'), separator,
+      ...(statisticsToggle ? [{ label: t('anonymousStatistics'), type: 'checkbox', checked: statisticsToggle.isChecked(),
+        click: statisticsToggle.toggle }, separator] : []),
+      item('quit', 'quit')] },
     { label: t('file'), submenu: [item('close', 'close')] },
     { label: t('edit'), submenu: [item('undo', 'undo'), item('redo', 'redo'), separator,
       item('cut', 'cut'), item('copy', 'copy'), item('paste', 'paste'), item('selectAll', 'selectAll')] },

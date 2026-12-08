@@ -23,6 +23,7 @@ function createWindowLifecycleController({
   let updateAction = null;
   let callMenu = { inCall: false, items: [], tooltip: 'VoiceRoom' };
   let diagnosticsActions = null;
+  let statisticsToggle = null;
 
   function attachMainWindow(window) {
     mainWindow = window;
@@ -81,6 +82,14 @@ function createWindowLifecycleController({
         ]
       });
     }
+    if (statisticsToggle) {
+      template.push({
+        label: t('anonymousStatistics'),
+        type: 'checkbox',
+        checked: statisticsToggle.isChecked(),
+        click: statisticsToggle.toggle
+      });
+    }
     template.push({
       label: t('quit'),
       click: () => {
@@ -117,6 +126,13 @@ function createWindowLifecycleController({
       && typeof actions.openLogsFolder === 'function'
       && typeof actions.copyInfo === 'function'
       ? { copyInfo: actions.copyInfo, openLogsFolder: actions.openLogsFolder }
+      : null;
+    if (tray) tray.setContextMenu(buildTrayMenu());
+  }
+
+  function setStatisticsToggle(toggle) {
+    statisticsToggle = toggle && typeof toggle.isChecked === 'function' && typeof toggle.toggle === 'function'
+      ? { isChecked: toggle.isChecked, toggle: toggle.toggle }
       : null;
     if (tray) tray.setContextMenu(buildTrayMenu());
   }
@@ -188,6 +204,7 @@ function createWindowLifecycleController({
     restoreMainWindow,
     setCallMenu,
     setDiagnosticsActions,
+    setStatisticsToggle,
     setUpdateAction,
     shouldQuitForWindowAllClosed
   };

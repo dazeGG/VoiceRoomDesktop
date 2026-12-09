@@ -66,3 +66,90 @@ test('packaged cues accept fixed call intents and connect only to their mixer in
   assert.deepEqual(destinations, [input, input]);
   assert.ok(Math.abs(Math.max(...maxGains) - 0.13) < 1e-9);
 });
+
+function recordedCueFixture({ failing = [] } = {}) {
+  const script = fs.readFileSync(require.resolve('../electron/ui/private-media/cues.js'), 'utf8');
+  const window = {};
+  const fetched = [];
+  const fetch = async url => {
+    fetched.push(url);
+    return { ok: true, arrayBuffer: async () => url };
+  };
+  vm.runInNewContext(script, { window, fetch });
+  const input = {};
+  const started = [];
+  const frequencies = [];
+  const context = {
+    state: 'running', currentTime: 1,
+    decodeAudioData: async url => {
+      if (failing.includes(url)) throw Error('decode');
+      return { url };
+    },
+    createBufferSource: () => ({
+      connect() {}, disconnect() {}, addEventListener() {},
+      start() { started.push({ url: this.buffer.url, level: this.level.gain.value }); }
+    }),
+    createOscillator: () => ({
+      frequency: { setValueAtTime: frequency => frequencies.push(frequency) },
+      connect() {}, disconnect() {}, start() {}, stop() {}, addEventListener() {}
+    }),
+    createGain() {
+      return { gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} };
+    }
+  };
+  // The source reads the level from the gain node it was connected to.
+  const createBufferSource = context.createBufferSource;
+  context.createBufferSource = () => {
+    const source = createBufferSource();
+    source.connect = gain => { source.level = gain; };
+    return source;
+  };
+  return { window, context, input, started, frequencies, fetched,
+    play: options => window.playPrivateMediaCue(context, input, options) };
+}
+
+test('prerecorded cues play the buffer of the requested set at the notification volume', async () => {
+  const f = recordedCueFixture();
+  await f.window.preloadPrivateMediaCues(f.context);
+  assert.equal(f.fetched.length, 20);
+  f.play({ cue: 'peer-join', volume: 0.5, set: 'newyear' });
+  f.play({ cue: 'peer-join', volume: 1, set: 'standard' });
+  assert.deepEqual(f.started, [
+    { url: './sounds/newyear/peer-join.ogg', level: 0.5 },
+    { url: './sounds/standard/peer-join.ogg', level: 1 }
+  ]);
+  assert.deepEqual(f.frequencies, []);
+});
+
+test('an unknown or missing cue set plays the standard recording', async () => {
+  const f = recordedCueFixture();
+  await f.window.preloadPrivateMediaCues(f.context);
+  f.play({ cue: 'mic-mute', volume: 1, set: 'spring' });
+  f.play({ cue: 'mic-mute', volume: 1 });
+  assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/mic-mute.ogg', './sounds/standard/mic-mute.ogg']);
+});
+
+test('a cue falls back to its oscillator until its file is decoded and when decoding failed', async () => {
+  const f = recordedCueFixture({ failing: ['./sounds/newyear/peer-join.ogg'] });
+  f.play({ cue: 'peer-join', volume: 1, set: 'standard' });
+  assert.deepEqual(f.frequencies, [520, 760]);
+  assert.deepEqual(f.started, []);
+  await f.window.preloadPrivateMediaCues(f.context);
+  f.play({ cue: 'peer-join', volume: 1, set: 'newyear' });
+  assert.deepEqual(f.frequencies, [520, 760, 520, 760]);
+  f.play({ cue: 'peer-join', volume: 1, set: 'standard' });
+  assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/peer-join.ogg']);
+  assert.throws(() => f.play({ cue: 'arbitrary', volume: 1, set: 'newyear' }), /private-media-cue/);
+});
+
+test('every cue recording of both sets ships with the page and is packaged', () => {
+  const builder = require('../electron-builder.config');
+  assert.ok(builder.files.includes('electron/ui/private-media/sounds/*/*.ogg'));
+  const cues = ['peer-join', 'peer-leave', 'mic-mute', 'mic-unmute', 'output-mute', 'output-unmute',
+    'stream-start', 'stream-stop', 'stream-viewer-join', 'stream-viewer-leave'];
+  for (const set of ['standard', 'newyear']) {
+    for (const cue of cues) {
+      assert.ok(fs.existsSync(require('node:path').join(__dirname, '../electron/ui/private-media/sounds', set, `${cue}.ogg`)), `${set}/${cue}`);
+    }
+  }
+});

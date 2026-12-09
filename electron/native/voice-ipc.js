@@ -676,8 +676,10 @@ function createNativeVoiceIpc({
           !owner.session || !stillCurrent(owner)) throw new Error('stale-call');
       const { command, payload } = input;
       if (command === 'private-status' && exact(payload, []) && owner.agreement) return owner.agreement.status();
-      if (command === 'private-media-cue' && exact(payload, ['cue', 'volume']) &&
-          PRIVATE_CUES.has(payload.cue) && validGain(payload.volume)) {
+      // `set` picks the prerecorded sound set; older web builds omit it. The page maps unknown names to standard.
+      if (command === 'private-media-cue' && exact(payload, ['cue', 'volume'].concat(Object.hasOwn(payload ?? {}, 'set') ? ['set'] : [])) &&
+          PRIVATE_CUES.has(payload.cue) && validGain(payload.volume) &&
+          (payload.set === undefined || (typeof payload.set === 'string' && payload.set.length <= 16))) {
         return owner.playPrivateCue?.(payload) ?? { handled: false };
       }
       if (owner.privateMedia && command === 'private-media-output' && exact(payload, ['screen','gain']) &&

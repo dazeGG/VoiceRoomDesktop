@@ -129,6 +129,7 @@ window.privateMedia.bind((command, value) => {
   switch (command) {
     case 'open': return endpoint.open(value).then(async receipt => {
       playout = await openPrivateMediaPlayout(value.playoutChannel, () => window.privateMedia.lost());
+      void window.preloadPrivateMediaCues?.(playout.context);
       return receipt;
     });
     case 'install': return endpoint.install(value);

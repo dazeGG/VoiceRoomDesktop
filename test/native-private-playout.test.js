@@ -39,10 +39,10 @@ test('private playout negotiates only in private mode and carries PCM outside th
   }
 });
 
-test('packaged cues accept fixed call intents and connect only to their mixer input', () => {
+test('packaged cues accept fixed call intents and connect only to their mixer input', async () => {
   const script = fs.readFileSync(require.resolve('../electron/ui/private-media/cues.js'), 'utf8');
   const window = {};
-  vm.runInNewContext(script, { window });
+  vm.runInNewContext(script, { window, fetch: async () => ({ ok: false, status: 404 }) });
   const frequencies = [], maxGains = [], destinations = [];
   const input = {};
   const context = {
@@ -57,11 +57,11 @@ test('packaged cues accept fixed call intents and connect only to their mixer in
     })
   };
   const play = options => window.playPrivateMediaCue(context, input, options);
-  assert.throws(() => play({ cue: 'arbitrary', volume: 1 }), /private-media-cue/);
-  assert.throws(() => play({ cue: 'peer-join', volume: 3 }), /private-media-cue/);
-  play({ cue: 'peer-join', volume: 0 });
+  await assert.rejects(() => play({ cue: 'arbitrary', volume: 1 }), /private-media-cue/);
+  await assert.rejects(() => play({ cue: 'peer-join', volume: 3 }), /private-media-cue/);
+  await play({ cue: 'peer-join', volume: 0 });
   assert.deepEqual(frequencies, []);
-  play({ cue: 'peer-join', volume: 0.5 });
+  await play({ cue: 'peer-join', volume: 0.5 });
   assert.deepEqual(frequencies, [520, 760]);
   assert.deepEqual(destinations, [input, input]);
   assert.ok(Math.abs(Math.max(...maxGains) - 0.13) < 1e-9);
@@ -112,8 +112,8 @@ test('prerecorded cues play the matching file at the notification volume', async
   const f = recordedCueFixture();
   await f.window.preloadPrivateMediaCues(f.context);
   assert.equal(f.fetched.length, 10);
-  f.play({ cue: 'peer-join', volume: 0.5 });
-  f.play({ cue: 'mic-mute', volume: 1 });
+  await f.play({ cue: 'peer-join', volume: 0.5 });
+  await f.play({ cue: 'mic-mute', volume: 1 });
   assert.deepEqual(f.started, [
     { url: './sounds/standard/peer-join.ogg', level: 0.5 },
     { url: './sounds/standard/mic-mute.ogg', level: 1 }
@@ -121,15 +121,29 @@ test('prerecorded cues play the matching file at the notification volume', async
   assert.deepEqual(f.frequencies, []);
 });
 
-test('a cue falls back to its oscillator until its file is decoded and when decoding failed', async () => {
+test('the first dock cue waits for its in-flight preload and plays the recording', async () => {
+  const f = recordedCueFixture();
+  const preloading = f.window.preloadPrivateMediaCues(f.context);
+  const playing = f.play({ cue: 'mic-mute', volume: 0.5 });
+  assert.deepEqual(f.frequencies, []);
+  assert.deepEqual(f.started, []);
+  await Promise.all([preloading, playing]);
+  assert.deepEqual(f.started, [{ url: './sounds/standard/mic-mute.ogg', level: 0.5 }]);
+  assert.equal(f.fetched.filter(url => url.endsWith('/mic-mute.ogg')).length, 1);
+  assert.deepEqual(f.frequencies, []);
+});
+
+test('a cue falls back to its oscillator after decoding failed', async () => {
   const f = recordedCueFixture({ failing: ['./sounds/standard/peer-join.ogg'] });
-  f.play({ cue: 'peer-join', volume: 1 });
+  const playing = f.play({ cue: 'peer-join', volume: 1 });
+  assert.deepEqual(f.frequencies, []);
+  await playing;
   assert.deepEqual(f.frequencies, [520, 760]);
   assert.deepEqual(f.started, []);
   await f.window.preloadPrivateMediaCues(f.context);
-  f.play({ cue: 'peer-join', volume: 1 });
+  await f.play({ cue: 'peer-join', volume: 1 });
   assert.deepEqual(f.frequencies, [520, 760, 520, 760]);
-  f.play({ cue: 'mic-mute', volume: 1 });
+  await f.play({ cue: 'mic-mute', volume: 1 });
   assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/mic-mute.ogg']);
 });
 

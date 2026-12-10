@@ -32,16 +32,17 @@
     }
     return loading.get(cue);
   };
-  // Called once the private-call context is running. A cue that arrives earlier, or
-  // whose file failed to decode, plays the oscillator definition below.
+  // Called once the private-call context is running. Cold cues share these loads.
   window.preloadPrivateMediaCues = context => Promise.all(
     Object.keys(cues).map(cue => load(context, cue))
   ).then(() => undefined);
-  window.playPrivateMediaCue = (context, input, { cue, volume }) => {
+  window.playPrivateMediaCue = async (context, input, { cue, volume }) => {
     if (!Object.hasOwn(cues, cue) || !Number.isFinite(volume) || volume < 0 || volume > 2) {
       throw Error('private-media-cue');
     }
     if (volume === 0 || context.state !== 'running') return;
+    if (!buffers.has(cue)) await load(context, cue);
+    if (context.state !== 'running') return;
     const buffer = buffers.get(cue);
     if (buffer) {
       // Unity gain: the files are loudness-matched to the oscillator cue after its x5
@@ -60,7 +61,6 @@
       source.start();
       return;
     }
-    void load(context, cue);
     const [notes, peaks, spacing, attack, decay, duration, glide] = cues[cue];
     const now = context.currentTime;
     notes.forEach((frequency, index) => {

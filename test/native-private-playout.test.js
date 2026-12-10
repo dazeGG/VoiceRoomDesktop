@@ -108,48 +108,36 @@ function recordedCueFixture({ failing = [] } = {}) {
     play: options => window.playPrivateMediaCue(context, input, options) };
 }
 
-test('prerecorded cues play the buffer of the requested set at the notification volume', async () => {
+test('prerecorded cues play the matching file at the notification volume', async () => {
   const f = recordedCueFixture();
   await f.window.preloadPrivateMediaCues(f.context);
-  assert.equal(f.fetched.length, 20);
-  f.play({ cue: 'peer-join', volume: 0.5, set: 'newyear' });
-  f.play({ cue: 'peer-join', volume: 1, set: 'standard' });
+  assert.equal(f.fetched.length, 10);
+  f.play({ cue: 'peer-join', volume: 0.5 });
+  f.play({ cue: 'mic-mute', volume: 1 });
   assert.deepEqual(f.started, [
-    { url: './sounds/newyear/peer-join.ogg', level: 0.5 },
-    { url: './sounds/standard/peer-join.ogg', level: 1 }
+    { url: './sounds/standard/peer-join.ogg', level: 0.5 },
+    { url: './sounds/standard/mic-mute.ogg', level: 1 }
   ]);
   assert.deepEqual(f.frequencies, []);
 });
 
-test('an unknown or missing cue set plays the standard recording', async () => {
-  const f = recordedCueFixture();
-  await f.window.preloadPrivateMediaCues(f.context);
-  f.play({ cue: 'mic-mute', volume: 1, set: 'spring' });
-  f.play({ cue: 'mic-mute', volume: 1 });
-  assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/mic-mute.ogg', './sounds/standard/mic-mute.ogg']);
-});
-
 test('a cue falls back to its oscillator until its file is decoded and when decoding failed', async () => {
-  const f = recordedCueFixture({ failing: ['./sounds/newyear/peer-join.ogg'] });
-  f.play({ cue: 'peer-join', volume: 1, set: 'standard' });
+  const f = recordedCueFixture({ failing: ['./sounds/standard/peer-join.ogg'] });
+  f.play({ cue: 'peer-join', volume: 1 });
   assert.deepEqual(f.frequencies, [520, 760]);
   assert.deepEqual(f.started, []);
   await f.window.preloadPrivateMediaCues(f.context);
-  f.play({ cue: 'peer-join', volume: 1, set: 'newyear' });
+  f.play({ cue: 'peer-join', volume: 1 });
   assert.deepEqual(f.frequencies, [520, 760, 520, 760]);
-  f.play({ cue: 'peer-join', volume: 1, set: 'standard' });
-  assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/peer-join.ogg']);
-  assert.throws(() => f.play({ cue: 'arbitrary', volume: 1, set: 'newyear' }), /private-media-cue/);
+  f.play({ cue: 'mic-mute', volume: 1 });
+  assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/mic-mute.ogg']);
 });
 
-test('every cue recording of both sets ships with the page and is packaged', () => {
+test('every cue recording ships with the page and is packaged', () => {
   const builder = require('../electron-builder.config');
-  assert.ok(builder.files.includes('electron/ui/private-media/sounds/*/*.ogg'));
+  assert.ok(builder.files.includes('electron/ui/private-media/sounds/standard/*.ogg'));
   const cues = ['peer-join', 'peer-leave', 'mic-mute', 'mic-unmute', 'output-mute', 'output-unmute',
     'stream-start', 'stream-stop', 'stream-viewer-join', 'stream-viewer-leave'];
-  for (const set of ['standard', 'newyear']) {
-    for (const cue of cues) {
-      assert.ok(fs.existsSync(require('node:path').join(__dirname, '../electron/ui/private-media/sounds', set, `${cue}.ogg`)), `${set}/${cue}`);
-    }
-  }
+  const directory = require('node:path').join(__dirname, '../electron/ui/private-media/sounds/standard');
+  assert.deepEqual(fs.readdirSync(directory).sort(), cues.map(cue => `${cue}.ogg`).sort());
 });

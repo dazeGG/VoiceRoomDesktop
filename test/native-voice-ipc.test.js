@@ -190,6 +190,9 @@ test('private admission needs the qualified build, gated SFU, dedicated mode, an
   app.sessions[0].emit('event', { kind: 'private-peer', payload: { peer: input.peer, state } });
   assert.ok(app.delivered.every(e => e.kind !== 'private-peer'));
   assert.deepEqual(await app.invoke('private-command', { ...ref, command: 'private-status', payload: {} }), status);
+  const cue = { ...ref, command: 'private-media-cue', payload: { cue: 'peer-join', volume: 0.5 } };
+  assert.deepEqual(await app.invoke('private-command', cue), { handled: false });
+  await assert.rejects(app.invoke('private-command', { ...cue, payload: { ...cue.payload, set: 'standard' } }), /bad-payload/);
   for (const [command, payload] of [['owner-arm', {}], ['owner-mic', { enabled: true, inputDevice: null }]]) {
     await assert.rejects(app.invoke('private-command', { ...ref, command, payload }), /private-agreement/);
   }

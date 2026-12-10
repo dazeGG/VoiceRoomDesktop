@@ -14,40 +14,35 @@
     'stream-viewer-join': [[440, 523], [.024, .02], .12, .018, .11, .13],
     'stream-viewer-leave': [[523], [.018], 0, .014, .16, .18, 440]
   };
-  // Prerecorded Opus cues, two sets as on the web: the New Year set while the host
-  // asks for it, the standard set otherwise (also for a missing or unknown name).
-  const sets = ['standard', 'newyear'];
   const buffers = new Map();
   const loading = new Map();
   const failed = new Set();
-  const cueSet = set => (sets.includes(set) ? set : 'standard');
-  const load = (context, set, cue) => {
-    const key = `${set}/${cue}`;
-    if (buffers.has(key) || failed.has(key)) return Promise.resolve();
-    if (!loading.has(key)) {
-      loading.set(key, Promise.resolve().then(() => fetch(`./sounds/${key}.ogg`))
+  const load = (context, cue) => {
+    if (buffers.has(cue) || failed.has(cue)) return Promise.resolve();
+    if (!loading.has(cue)) {
+      loading.set(cue, Promise.resolve().then(() => fetch(`./sounds/standard/${cue}.ogg`))
         .then(response => {
           if (!response.ok) throw Error(`HTTP ${response.status}`);
           return response.arrayBuffer();
         })
         .then(bytes => context.decodeAudioData(bytes))
-        .then(buffer => { buffers.set(key, buffer); })
-        .catch(() => { failed.add(key); })
-        .finally(() => { loading.delete(key); }));
+        .then(buffer => { buffers.set(cue, buffer); })
+        .catch(() => { failed.add(cue); })
+        .finally(() => { loading.delete(cue); }));
     }
-    return loading.get(key);
+    return loading.get(cue);
   };
   // Called once the private-call context is running. A cue that arrives earlier, or
   // whose file failed to decode, plays the oscillator definition below.
   window.preloadPrivateMediaCues = context => Promise.all(
-    sets.flatMap(set => Object.keys(cues).map(cue => load(context, set, cue)))
+    Object.keys(cues).map(cue => load(context, cue))
   ).then(() => undefined);
-  window.playPrivateMediaCue = (context, input, { cue, volume, set }) => {
+  window.playPrivateMediaCue = (context, input, { cue, volume }) => {
     if (!Object.hasOwn(cues, cue) || !Number.isFinite(volume) || volume < 0 || volume > 2) {
       throw Error('private-media-cue');
     }
     if (volume === 0 || context.state !== 'running') return;
-    const buffer = buffers.get(`${cueSet(set)}/${cue}`);
+    const buffer = buffers.get(cue);
     if (buffer) {
       // Unity gain: the files are loudness-matched to the oscillator cue after its x5
       // boost below (the web plays them at gain 1 on its sfx bus for the same reason),
@@ -65,7 +60,7 @@
       source.start();
       return;
     }
-    void load(context, cueSet(set), cue);
+    void load(context, cue);
     const [notes, peaks, spacing, attack, decay, duration, glide] = cues[cue];
     const now = context.currentTime;
     notes.forEach((frequency, index) => {

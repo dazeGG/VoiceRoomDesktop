@@ -116,7 +116,7 @@ module.exports = {
     'electron/ui/private-media/safe-capture.js',
     'electron/ui/private-media/preload.js',
     'electron/ui/private-media/cues.js',
-    'electron/ui/private-media/sounds/*/*.ogg',
+    'electron/ui/private-media/sounds/standard/*.ogg',
     'electron/ui/private-media/playout.js',
     'electron/ui/private-media/desktop-audio-source.worklet.js',
     'electron/ui/private-media/view.css',

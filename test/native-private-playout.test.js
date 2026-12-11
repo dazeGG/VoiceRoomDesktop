@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { encodePlayout, VERSION } = require('../electron/native/voice-frames');
@@ -147,11 +149,22 @@ test('a cue falls back to its oscillator after decoding failed', async () => {
   assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/mic-mute.ogg']);
 });
 
-test('every cue recording ships with the page and is packaged', () => {
-  const builder = require('../electron-builder.config');
-  assert.ok(builder.files.includes('electron/ui/private-media/sounds/standard/*.ogg'));
+test('every cue recording ships with the private media host in the native interop package', t => {
+  const runtime = fs.mkdtempSync(path.join(tmpdir(), 'vr-private-media-assets-'));
+  t.after(() => fs.rmSync(runtime, { recursive: true, force: true }));
+  const { files } = require('../electron-builder.config');
+  // Match the literal paths staged by the pinned VoiceRoom API fixture.
+  for (const file of files) {
+    if (!/^electron\/(?:native|ui\/(?:private-media|kit))\/[^*]+$/.test(file)) continue;
+    const target = path.join(runtime, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', file), target);
+  }
+  const { privateMediaAssetsAvailable } = require(path.join(runtime, 'electron/native/voice-private-media-host.js'));
+  assert.equal(privateMediaAssetsAvailable(), true, 'the staged runtime must allow the private media host to open');
+
   const cues = ['peer-join', 'peer-leave', 'mic-mute', 'mic-unmute', 'output-mute', 'output-unmute',
     'stream-start', 'stream-stop', 'stream-viewer-join', 'stream-viewer-leave'];
-  const directory = require('node:path').join(__dirname, '../electron/ui/private-media/sounds/standard');
+  const directory = path.join(runtime, 'electron/ui/private-media/sounds/standard');
   assert.deepEqual(fs.readdirSync(directory).sort(), cues.map(cue => `${cue}.ogg`).sort());
 });

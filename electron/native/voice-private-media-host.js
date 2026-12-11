@@ -14,6 +14,10 @@ const files = [
   '../kit/fonts/onest-cyrillic.woff2', '../kit/fonts/onest-cyrillic-ext.woff2',
   '../kit/fonts/onest-latin.woff2', '../kit/fonts/onest-latin-ext.woff2'
 ];
+const cueSounds = ['peer-join', 'peer-leave', 'mic-mute', 'mic-unmute',
+  'output-mute', 'output-unmute', 'stream-start', 'stream-stop', 'stream-viewer-join', 'stream-viewer-leave']
+  .map(cue => `sounds/standard/${cue}.ogg`);
+files.push(...cueSounds);
 const assets = new Set(files.map(file => pathToFileURL(path.join(dir, file)).href));
 
 function privateMediaAssetsAvailable() {

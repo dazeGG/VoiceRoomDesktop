@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { encodePlayout, VERSION } = require('../electron/native/voice-frames');
@@ -39,10 +41,10 @@ test('private playout negotiates only in private mode and carries PCM outside th
   }
 });
 
-test('packaged cues accept fixed call intents and connect only to their mixer input', () => {
+test('packaged cues accept fixed call intents and connect only to their mixer input', async () => {
   const script = fs.readFileSync(require.resolve('../electron/ui/private-media/cues.js'), 'utf8');
   const window = {};
-  vm.runInNewContext(script, { window });
+  vm.runInNewContext(script, { window, fetch: async () => ({ ok: false, status: 404 }) });
   const frequencies = [], maxGains = [], destinations = [];
   const input = {};
   const context = {
@@ -57,12 +59,112 @@ test('packaged cues accept fixed call intents and connect only to their mixer in
     })
   };
   const play = options => window.playPrivateMediaCue(context, input, options);
-  assert.throws(() => play({ cue: 'arbitrary', volume: 1 }), /private-media-cue/);
-  assert.throws(() => play({ cue: 'peer-join', volume: 3 }), /private-media-cue/);
-  play({ cue: 'peer-join', volume: 0 });
+  await assert.rejects(() => play({ cue: 'arbitrary', volume: 1 }), /private-media-cue/);
+  await assert.rejects(() => play({ cue: 'peer-join', volume: 3 }), /private-media-cue/);
+  await play({ cue: 'peer-join', volume: 0 });
   assert.deepEqual(frequencies, []);
-  play({ cue: 'peer-join', volume: 0.5 });
+  await play({ cue: 'peer-join', volume: 0.5 });
   assert.deepEqual(frequencies, [520, 760]);
   assert.deepEqual(destinations, [input, input]);
   assert.ok(Math.abs(Math.max(...maxGains) - 0.13) < 1e-9);
+});
+
+function recordedCueFixture({ failing = [] } = {}) {
+  const script = fs.readFileSync(require.resolve('../electron/ui/private-media/cues.js'), 'utf8');
+  const window = {};
+  const fetched = [];
+  const fetch = async url => {
+    fetched.push(url);
+    return { ok: true, arrayBuffer: async () => url };
+  };
+  vm.runInNewContext(script, { window, fetch });
+  const input = {};
+  const started = [];
+  const frequencies = [];
+  const context = {
+    state: 'running', currentTime: 1,
+    decodeAudioData: async url => {
+      if (failing.includes(url)) throw Error('decode');
+      return { url };
+    },
+    createBufferSource: () => ({
+      connect() {}, disconnect() {}, addEventListener() {},
+      start() { started.push({ url: this.buffer.url, level: this.level.gain.value }); }
+    }),
+    createOscillator: () => ({
+      frequency: { setValueAtTime: frequency => frequencies.push(frequency) },
+      connect() {}, disconnect() {}, start() {}, stop() {}, addEventListener() {}
+    }),
+    createGain() {
+      return { gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} };
+    }
+  };
+  // The source reads the level from the gain node it was connected to.
+  const createBufferSource = context.createBufferSource;
+  context.createBufferSource = () => {
+    const source = createBufferSource();
+    source.connect = gain => { source.level = gain; };
+    return source;
+  };
+  return { window, context, input, started, frequencies, fetched,
+    play: options => window.playPrivateMediaCue(context, input, options) };
+}
+
+test('prerecorded cues play the matching file at the notification volume', async () => {
+  const f = recordedCueFixture();
+  await f.window.preloadPrivateMediaCues(f.context);
+  assert.equal(f.fetched.length, 10);
+  await f.play({ cue: 'peer-join', volume: 0.5 });
+  await f.play({ cue: 'mic-mute', volume: 1 });
+  assert.deepEqual(f.started, [
+    { url: './sounds/standard/peer-join.ogg', level: 0.5 },
+    { url: './sounds/standard/mic-mute.ogg', level: 1 }
+  ]);
+  assert.deepEqual(f.frequencies, []);
+});
+
+test('the first dock cue waits for its in-flight preload and plays the recording', async () => {
+  const f = recordedCueFixture();
+  const preloading = f.window.preloadPrivateMediaCues(f.context);
+  const playing = f.play({ cue: 'mic-mute', volume: 0.5 });
+  assert.deepEqual(f.frequencies, []);
+  assert.deepEqual(f.started, []);
+  await Promise.all([preloading, playing]);
+  assert.deepEqual(f.started, [{ url: './sounds/standard/mic-mute.ogg', level: 0.5 }]);
+  assert.equal(f.fetched.filter(url => url.endsWith('/mic-mute.ogg')).length, 1);
+  assert.deepEqual(f.frequencies, []);
+});
+
+test('a cue falls back to its oscillator after decoding failed', async () => {
+  const f = recordedCueFixture({ failing: ['./sounds/standard/peer-join.ogg'] });
+  const playing = f.play({ cue: 'peer-join', volume: 1 });
+  assert.deepEqual(f.frequencies, []);
+  await playing;
+  assert.deepEqual(f.frequencies, [520, 760]);
+  assert.deepEqual(f.started, []);
+  await f.window.preloadPrivateMediaCues(f.context);
+  await f.play({ cue: 'peer-join', volume: 1 });
+  assert.deepEqual(f.frequencies, [520, 760, 520, 760]);
+  await f.play({ cue: 'mic-mute', volume: 1 });
+  assert.deepEqual(f.started.map(item => item.url), ['./sounds/standard/mic-mute.ogg']);
+});
+
+test('every cue recording ships with the private media host in the native interop package', t => {
+  const runtime = fs.mkdtempSync(path.join(tmpdir(), 'vr-private-media-assets-'));
+  t.after(() => fs.rmSync(runtime, { recursive: true, force: true }));
+  const { files } = require('../electron-builder.config');
+  // Match the literal paths staged by the pinned VoiceRoom API fixture.
+  for (const file of files) {
+    if (!/^electron\/(?:native|ui\/(?:private-media|kit))\/[^*]+$/.test(file)) continue;
+    const target = path.join(runtime, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', file), target);
+  }
+  const { privateMediaAssetsAvailable } = require(path.join(runtime, 'electron/native/voice-private-media-host.js'));
+  assert.equal(privateMediaAssetsAvailable(), true, 'the staged runtime must allow the private media host to open');
+
+  const cues = ['peer-join', 'peer-leave', 'mic-mute', 'mic-unmute', 'output-mute', 'output-unmute',
+    'stream-start', 'stream-stop', 'stream-viewer-join', 'stream-viewer-leave'];
+  const directory = path.join(runtime, 'electron/ui/private-media/sounds/standard');
+  assert.deepEqual(fs.readdirSync(directory).sort(), cues.map(cue => `${cue}.ogg`).sort());
 });

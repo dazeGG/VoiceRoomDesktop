@@ -14,11 +14,53 @@
     'stream-viewer-join': [[440, 523], [.024, .02], .12, .018, .11, .13],
     'stream-viewer-leave': [[523], [.018], 0, .014, .16, .18, 440]
   };
-  window.playPrivateMediaCue = (context, input, { cue, volume }) => {
+  const buffers = new Map();
+  const loading = new Map();
+  const failed = new Set();
+  const load = (context, cue) => {
+    if (buffers.has(cue) || failed.has(cue)) return Promise.resolve();
+    if (!loading.has(cue)) {
+      loading.set(cue, Promise.resolve().then(() => fetch(`./sounds/standard/${cue}.ogg`))
+        .then(response => {
+          if (!response.ok) throw Error(`HTTP ${response.status}`);
+          return response.arrayBuffer();
+        })
+        .then(bytes => context.decodeAudioData(bytes))
+        .then(buffer => { buffers.set(cue, buffer); })
+        .catch(() => { failed.add(cue); })
+        .finally(() => { loading.delete(cue); }));
+    }
+    return loading.get(cue);
+  };
+  // Called once the private-call context is running. Cold cues share these loads.
+  window.preloadPrivateMediaCues = context => Promise.all(
+    Object.keys(cues).map(cue => load(context, cue))
+  ).then(() => undefined);
+  window.playPrivateMediaCue = async (context, input, { cue, volume }) => {
     if (!Object.hasOwn(cues, cue) || !Number.isFinite(volume) || volume < 0 || volume > 2) {
       throw Error('private-media-cue');
     }
     if (volume === 0 || context.state !== 'running') return;
+    if (!buffers.has(cue)) await load(context, cue);
+    if (context.state !== 'running') return;
+    const buffer = buffers.get(cue);
+    if (buffer) {
+      // Unity gain: the files are loudness-matched to the oscillator cue after its x5
+      // boost below (the web plays them at gain 1 on its sfx bus for the same reason),
+      // so only the notification volume applies. The playout limiter guards the sum.
+      const source = context.createBufferSource();
+      const gain = context.createGain();
+      source.buffer = buffer;
+      gain.gain.value = volume;
+      source.connect(gain);
+      gain.connect(input);
+      source.addEventListener('ended', () => {
+        source.disconnect();
+        gain.disconnect();
+      }, { once: true });
+      source.start();
+      return;
+    }
     const [notes, peaks, spacing, attack, decay, duration, glide] = cues[cue];
     const now = context.currentTime;
     notes.forEach((frequency, index) => {

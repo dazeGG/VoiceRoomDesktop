@@ -150,6 +150,17 @@ if (canExposeNativeVoice()) {
   });
 }
 
+// Anonymous statistics: only the trusted hosted app may read the installation ID.
+const statisticsOriginArg = '--voice-room-statistics-origin=';
+const statisticsOrigin = process.argv.find((arg) => arg.startsWith(statisticsOriginArg))
+  ?.slice(statisticsOriginArg.length);
+if (statisticsOrigin && process.isMainFrame && window.location.origin === statisticsOrigin) {
+  contextBridge.exposeInMainWorld('voiceRoomDesktopStatistics', {
+    pendingActivation: () => ipcRenderer.invoke('desktop-statistics:pending-activation'),
+    completeActivation: (installationId) => ipcRenderer.invoke('desktop-statistics:complete-activation', installationId)
+  });
+}
+
 contextBridge.exposeInMainWorld('voiceRoomDesktopCapture', {
   applyProfile: (options) => ipcRenderer.invoke('desktop-capture:apply-profile', options),
   getSources: () => ipcRenderer.invoke('desktop-capture:get-sources'),

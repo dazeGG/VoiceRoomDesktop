@@ -250,6 +250,7 @@ contextBridge.exposeInMainWorld('voiceRoomDesktopSystem', {
 });
 
 contextBridge.exposeInMainWorld('voiceRoomDesktopUpdate', {
+  check: () => ipcRenderer.invoke('desktop-update:check'),
   getState: () => ipcRenderer.invoke('desktop-update:get-state'),
   install: () => ipcRenderer.invoke('desktop-update:install'),
   onState: (handler) => {

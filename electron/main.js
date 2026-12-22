@@ -352,6 +352,7 @@ const overlay = createOverlayController({
   appUrl: APP_URL,
   callControls,
   fs,
+  getTheme: () => appIcon.getTheme(),
   log,
   onGameModeChange: systemEvents.setGameMode,
   path,

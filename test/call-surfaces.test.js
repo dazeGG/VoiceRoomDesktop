@@ -7,6 +7,7 @@ const path = require('node:path');
 const { describe, it } = require('node:test');
 const { INACTIVE_CALL_STATE } = require('../electron/call-controls');
 const {
+  CALL_ICON_SIZES,
   CALL_ICONS_DIR,
   buildThumbarButtons,
   createCallSurfaces,
@@ -53,13 +54,20 @@ function createHarness({ platform = 'win32' } = {}) {
 
 describe('call surface helpers', () => {
   it('uses one coloured tile per state for any taskbar theme', () => {
-    assert.equal(resolveCallIconPath('mic'), path.join(CALL_ICONS_DIR, 'mic.png'));
-    assert.equal(resolveCallIconPath('phone-off', { iconsDir: 'x' }), path.join('x', 'phone-off.png'));
+    assert.equal(resolveCallIconPath('mic'), path.join(CALL_ICONS_DIR, 'mic-16.png'));
+    assert.equal(resolveCallIconPath('phone-off', { iconsDir: 'x' }), path.join('x', 'phone-off-16.png'));
     for (const icon of ['mic', 'mic-off', 'headphones', 'headphone-off', 'phone-off']) {
-      for (const suffix of ['', '@1.25x', '@1.5x', '@2x']) {
-        assert.ok(fs.existsSync(path.join(CALL_ICONS_DIR, `${icon}${suffix}.png`)), `${icon}${suffix}.png exists`);
+      for (const size of CALL_ICON_SIZES) {
+        assert.ok(fs.existsSync(path.join(CALL_ICONS_DIR, `${icon}-${size}.png`)), `${icon}-${size}.png exists`);
       }
     }
+  });
+
+  it('picks the icon drawn for the display scale, or the next larger one', () => {
+    const size = (scaleFactor) => path.basename(resolveCallIconPath('mic', { scaleFactor }));
+    assert.deepEqual([1, 1.25, 1.5, 1.75, 2, 2.25, 3, 4].map(size), [
+      'mic-16.png', 'mic-20.png', 'mic-24.png', 'mic-28.png', 'mic-32.png', 'mic-40.png', 'mic-48.png', 'mic-48.png'
+    ]);
   });
 
   it('builds thumbar buttons that dispatch their action', () => {
@@ -90,7 +98,7 @@ describe('call surfaces on Windows', () => {
     harness.callMenus[0].items[2].click();
     assert.deepEqual(harness.dispatched, ['disconnect']);
     assert.equal(harness.window.thumbarCalls.at(-1).length, 3);
-    assert.deepEqual(harness.window.thumbarCalls.at(-1)[0].icon, { iconPath: path.join(CALL_ICONS_DIR, 'mic-off.png') });
+    assert.deepEqual(harness.window.thumbarCalls.at(-1)[0].icon, { iconPath: path.join(CALL_ICONS_DIR, 'mic-off-16.png') });
 
     harness.surfaces.apply(INACTIVE_CALL_STATE);
     assert.deepEqual(harness.callMenus.at(-1), { inCall: false, items: [], tooltip: 'VoiceRoom' });

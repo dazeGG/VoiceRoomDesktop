@@ -371,6 +371,7 @@ const callSurfaces = createCallSurfaces({
   app,
   Menu,
   dispatch: (action) => callControls.dispatch(action),
+  getScaleFactor: () => require('electron').screen.getPrimaryDisplay().scaleFactor,
   log,
   nativeImage,
   platform: process.platform,

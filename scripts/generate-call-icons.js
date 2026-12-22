@@ -10,6 +10,7 @@ const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const lucide = require('lucide');
+const { CALL_ICON_SIZES } = require('../electron/window/call-surfaces');
 const { APP_ICON_THEMES, DEFAULT_ACCENT, DEFAULT_APP_ICON_THEME } = require('../electron/app-icon');
 
 const OUTPUT_DIR = path.join(__dirname, '..', 'assets', 'call');
@@ -24,10 +25,13 @@ const IN_CALL_DOT_COLOR = '#23a55a';
 // Taskbar tiles match the call dock: soft green when on (green in every theme
 // on purpose), soft red when off, solid red to leave. The colours are baked in
 // so one set of images reads on a light and a dark taskbar.
-const TILE_SIZE = 32;
-const TILE_RADIUS = 8;
-const TILE_GLYPH_SIZE = 18;
-const TILE_SCALES = [1, 1.25, 1.5, 2];
+// Windows gives a thumbnail button a 16px icon (at 100%) and nothing larger, so
+// the glyph fills most of the tile, and every display scale gets its own exact
+// size: a shrunken larger image turns to mush.
+const TILE_SIZE = 16;
+const TILE_RADIUS = 3.5;
+const TILE_GLYPH_SIZE = 13;
+const TILE_GLYPH_STROKE = 2.4;
 const TILE_COLORS = {
   on: { background: '#313b24', glyph: '#c1f354' },
   off: { background: '#43201f', glyph: '#f66d67' },
@@ -60,7 +64,7 @@ function tileSvg(iconName, { background, glyph }) {
   const scale = TILE_GLYPH_SIZE / 24;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${TILE_SIZE} ${TILE_SIZE}">`
     + `<rect width="${TILE_SIZE}" height="${TILE_SIZE}" rx="${TILE_RADIUS}" fill="${background}"/>`
-    + `<g transform="translate(${offset} ${offset}) scale(${scale})" fill="none" stroke="${glyph}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${lucideChildren(iconName)}</g>`
+    + `<g transform="translate(${offset} ${offset}) scale(${scale})" fill="none" stroke="${glyph}" stroke-width="${TILE_GLYPH_STROKE}" stroke-linecap="round" stroke-linejoin="round">${lucideChildren(iconName)}</g>`
     + '</svg>';
 }
 
@@ -167,9 +171,7 @@ async function main() {
 
   for (const glyph of GLYPHS) {
     const svg = tileSvg(glyph.icon, TILE_COLORS[glyph.tile]);
-    for (const scale of TILE_SCALES) {
-      write(outputName(glyph.name, scale), await renderPng(window, svg, Math.round(TILE_SIZE * scale)));
-    }
+    for (const size of CALL_ICON_SIZES) write(`${glyph.name}-${size}.png`, await renderPng(window, svg, size));
   }
 
   window.destroy();

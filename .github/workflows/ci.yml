@@ -125,7 +125,7 @@ jobs:
         with:
           workspaces: native/voice
           cache-targets: false
-          key: x86_64-pc-windows-msvc-webrtc-a545de4-${{ hashFiles('native/voice/Cargo.lock') }}
+          key: x86_64-pc-windows-msvc-webrtc-a6e4448-${{ hashFiles('native/voice/Cargo.lock') }}
 
       - name: Install dependencies
         run: npm ci

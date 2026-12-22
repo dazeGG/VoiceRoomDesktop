@@ -205,28 +205,32 @@ const removeListener = window.voiceRoomDesktopCall.onAction(({ action }) => {
 });
 ```
 
-- Windows: during a call the tray menu gets "Выключить/Включить микрофон", "Выключить/Включить звук" and "Отключиться", the tray tooltip shows the room name and the tray icon gets a green dot. The taskbar thumbnail toolbar shows the same three buttons, with icons for the current state; it is re-applied when the window returns from the tray.
+- Windows: during a call the tray menu gets "Выключить/Включить микрофон", "Выключить/Включить звук" and "Отключиться от звонка", the tray tooltip shows the room name and the tray icon gets a green dot. The taskbar thumbnail toolbar shows the same three buttons, with icons for the current state; it is re-applied when the window returns from the tray.
 - macOS: the Dock menu shows the same three items during a call.
 - Outside a call nothing extra is shown. "Отключиться" acts immediately, like the in-app button.
 - The call ends on the shell side when the page navigates to a new document, crashes or closes, so stale controls never outlive the page.
 
-The glyphs in `assets/call` are rendered from lucide and the app logo by `npm run icons:call`; commit the PNGs after changing either.
+The button tiles in `assets/call` (green on, red off, solid red leave, the same on a light and a dark taskbar) are rendered from lucide and the app logo by `npm run icons:call`; commit the PNGs after changing either.
 
 ## In-game overlay
 
-While you are in voice, the shell can show a Discord-style HUD over a **detected game**: avatars and optional names. Silent participants are shown at 50 % opacity and whoever is speaking turns fully opaque at once, like Discord. Mic-off and sound-off icons and a «Стрим» badge follow the avatar or name. In the right corners each row is mirrored so the avatars stay against the edge of the game. The overlay stays over the game when another window takes focus, as long as the game is not minimized and the focused window does not cover it; a window on another monitor, the desktop and the taskbar do not count. Same-origin avatar paths from the web app (`/api/avatars/…`) are resolved against `VOICE_ROOM_URL`. It is a separate window glued to the game's window, not an in-process DirectX hook. Browsers, Explorer, Discord and launchers are ignored. Steam / Epic / Riot / Xbox install folders count as games; anything else can be added from settings.
+While you are in voice, the shell can show a Discord-style HUD over a **detected game**: avatars and optional names. Whoever is speaking gets a ring in the app theme's colour. Names sit on a soft background (20–80 %, set by the user); a «Стрим» badge, an eye next to those watching your stream, and mic-off and sound-off icons follow the name. The settings can show only whoever is speaking, and names always, only while speaking or never. In the right corners each row is mirrored so the avatars stay against the edge of the game. The overlay stays over the game when another window takes focus, as long as the game is not minimized and the focused window does not cover it; a window on another monitor, the desktop and the taskbar do not count. Same-origin avatar paths from the web app (`/api/avatars/…`) are resolved against `VOICE_ROOM_URL`. It is a separate window glued to the game's window, not an in-process DirectX hook. Browsers, Explorer, Discord and launchers are ignored. Steam / Epic / Riot / Xbox install folders count as games; anything else can be added from settings.
 
 It does **not** appear over exclusive fullscreen. Switch the game to borderless / fullscreen windowed. The hosted web app exposes the same note and the controls through `window.voiceRoomDesktopOverlay`:
 
 ```js
 const settings = await window.voiceRoomDesktopOverlay.getSettings();
-// { enabled, anchor, avatarSize, showNames, allowedExecutables }
+// { enabled, anchor, avatarSize, nameMode, nameBackground, participants, showViewers, allowedExecutables }
+// plus showNames (nameMode !== 'never') for web versions that predate nameMode
 
 await window.voiceRoomDesktopOverlay.setSettings({
   enabled: true,
   anchor: 'top-left', // top-left | top-right | bottom-left | bottom-right
   avatarSize: 'medium', // small (28 px) | medium (36 px) | large (46 px)
-  showNames: true,
+  nameMode: 'always', // always | speaking | never
+  nameBackground: 60, // percent, 20–80
+  participants: 'all', // all | speaking
+  showViewers: true, // the eye next to those watching your stream
   allowedExecutables: ['mygame.exe']
 });
 const foreground = await window.voiceRoomDesktopOverlay.getForeground();
@@ -235,7 +239,7 @@ await window.voiceRoomDesktopOverlay.addGame(foreground.exe); // browsers, launc
 
 await window.voiceRoomDesktopOverlay.setSnapshot({
   participants: [
-    { id: 'self', name: 'Вы', self: true, speaking: true, micMuted: false, outputMuted: false, streaming: false }
+    { id: 'self', name: 'Вы', self: true, speaking: true, micMuted: false, outputMuted: false, streaming: false, watching: false }
   ]
 });
 ```

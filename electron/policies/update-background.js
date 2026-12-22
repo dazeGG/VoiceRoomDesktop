@@ -41,6 +41,7 @@ function createBackgroundUpdateController({
   let quietSince = null;
   let installing = false;
   let downloadsInFlight = 0;
+  let checkInFlight = null;
   let powerMonitor = null;
   let onResume = null;
   const handlers = {};
@@ -74,12 +75,21 @@ function createBackgroundUpdateController({
     checkTimer?.unref?.();
   }
 
-  async function checkNow() {
-    if (disposed || installing || phase === 'ready' || phase === 'checking') return;
+  function checkNow() {
+    if (checkInFlight) return checkInFlight;
+    const check = runCheck().finally(() => {
+      if (checkInFlight === check) checkInFlight = null;
+    });
+    checkInFlight = check;
+    return check;
+  }
+
+  async function runCheck() {
+    if (disposed || installing || phase === 'ready') return true;
     if (phase === 'downloading') {
       if (now() - downloadStartedAt < DOWNLOAD_STALL_MS) {
         scheduleCheck(checkIntervalMs);
-        return;
+        return true;
       }
       log.warn?.('Background update download stalled; checking again.');
     }
@@ -89,9 +99,19 @@ function createBackgroundUpdateController({
     scheduleCheck(checkIntervalMs);
     try {
       await autoUpdater.checkForUpdates();
+      return true;
     } catch (error) {
       handlers.error(error);
+      return false;
     }
+  }
+
+  // The user asked from the settings. Answers false when the check failed; a
+  // release that is already downloading or ready needs no new check.
+  function checkFromUser() {
+    if (disposed || !started) return Promise.resolve(false);
+    if (installing || phase === 'downloading' || phase === 'ready') return Promise.resolve(true);
+    return checkNow();
   }
 
   handlers['update-available'] = (info) => {
@@ -209,6 +229,7 @@ function createBackgroundUpdateController({
   }
 
   return {
+    checkFromUser,
     checkNow,
     dispose,
     evaluateApply,

@@ -47,6 +47,7 @@ function sameCallState(a, b) {
 }
 
 // Labels name the action a click performs; icons show the current state.
+// The tray and Dock menus say "leave the call" (menuLabel); the taskbar tooltip stays short.
 function describeCallControls(state) {
   if (!state?.active) return [];
   return [
@@ -63,7 +64,8 @@ function describeCallControls(state) {
     {
       action: 'disconnect',
       icon: 'phone-off',
-      label: t('leave')
+      label: t('leave'),
+      menuLabel: t('leaveCall')
     }
   ];
 }

@@ -402,7 +402,7 @@ test('main process installs IPC services once when macOS recreates its window', 
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.equal(launchCalls, 1);
-    assert.equal(handleCalls, 38);
+    assert.equal(handleCalls, 40);
     assert.deepEqual([...handledChannels].sort(), [
       'desktop-app-icon:get',
       'desktop-app-icon:set-theme',
@@ -435,11 +435,13 @@ test('main process installs IPC services once when macOS recreates its window', 
       'desktop-statistics:complete-activation',
       'desktop-statistics:pending-activation',
       'desktop-system:get-state',
+      'desktop-update:check',
       'desktop-update:get-state',
       'desktop-update:install',
       'locale:get',
       'locale:set',
       'window:is-fullscreen',
+      'window:open-logs',
       'window:reload-main',
       'window:set-fullscreen'
     ]);
@@ -457,7 +459,7 @@ test('main process installs IPC services once when macOS recreates its window', 
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.equal(launchCalls, 3);
-    assert.equal(handleCalls, 38);
+    assert.equal(handleCalls, 40);
   } finally {
     delete require.cache[require.resolve(mainPath)];
     Module._load = originalLoad;

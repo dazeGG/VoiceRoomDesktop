@@ -5,6 +5,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; font-src 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title data-i18n="previewTitle">VoiceRoom Stream Picker</title>
+    <script src="./theme.js"></script>
     <link rel="stylesheet" href="./kit/voiceroom-kit.css">
     <link rel="stylesheet" href="./screen-picker-preview.css">
   </head>
@@ -13,108 +14,71 @@
       <section class="ui-dialog ui-dialog--xl screen-source-panel" aria-labelledby="pickerTitle">
         <header class="ui-dialog__head screen-source-heading">
           <div class="ui-dialog__titles">
-            <h1 class="ui-dialog__title" id="pickerTitle" data-i18n="pickerTitle">Выберите, что показать</h1>
+            <h1 class="ui-dialog__title" id="pickerTitle" data-i18n="pickerTitle">Что показать</h1>
           </div>
-          <button class="ui-icon-button ui-dialog__close" id="screenSourceClose" type="button" aria-label="Закрыть" data-i18n-aria="close">
-            <i data-lucide="x" data-icon-size="md" aria-hidden="true"></i>
-          </button>
-        </header>
 
-        <div class="ui-dialog__body screen-picker-body">
-          <div class="ui-segment screen-source-tabs" aria-label="Тип источника" data-i18n-aria="sourceType" role="tablist">
-            <button class="ui-segment__item screen-source-tab" id="screenSourceScreensTab" type="button" role="tab" aria-controls="screenSourceTabpanel" aria-selected="true">
+          <div class="ui-segment" id="screenSourceTabs" role="tablist" aria-label="Тип источника" data-i18n-aria="sourceType">
+            <button class="ui-segment__item" id="screenSourceScreensTab" type="button" role="tab" aria-controls="screenSourceTabpanel" aria-selected="true" data-value="screen">
               <i data-lucide="monitor" data-icon-size="sm" aria-hidden="true"></i>
               <span data-i18n="screens">Экраны</span>
             </button>
-            <button class="ui-segment__item screen-source-tab" id="screenSourceWindowsTab" type="button" role="tab" aria-controls="screenSourceTabpanel" aria-selected="false" tabindex="-1">
+            <button class="ui-segment__item" id="screenSourceWindowsTab" type="button" role="tab" aria-controls="screenSourceTabpanel" aria-selected="false" tabindex="-1" data-value="window">
               <i data-lucide="app-window" data-icon-size="sm" aria-hidden="true"></i>
               <span data-i18n="windows">Окна</span>
             </button>
           </div>
 
-          <div id="screenSourceTabpanel" role="tabpanel" aria-labelledby="screenSourceScreensTab">
+          <button class="ui-icon-button" id="screenSourceClose" type="button" aria-label="Закрыть" data-i18n-aria="close">
+            <i data-lucide="x" data-icon-size="md" aria-hidden="true"></i>
+          </button>
+        </header>
+
+        <div class="ui-dialog__body screen-picker-body">
+          <div id="screenSourceTabpanel" class="screen-source-tabpanel" role="tabpanel" aria-labelledby="screenSourceScreensTab">
             <div class="screen-source-options" id="screenSourceOptions" role="radiogroup" aria-label="Источники" data-i18n-aria="sources"></div>
+
+            <div class="ui-empty screen-source-empty" id="screenSourceEmpty" hidden>
+              <span class="ui-empty__icon" aria-hidden="true">
+                <i data-lucide="app-window" data-icon-size="lg"></i>
+              </span>
+              <h2 class="ui-empty__title" id="screenSourceEmptyTitle"></h2>
+              <p class="ui-empty__text" id="screenSourceEmptyText"></p>
+              <button class="ui-button ui-button--ghost ui-empty__action" id="screenSourceEmptyAction" type="button"></button>
+            </div>
           </div>
         </div>
 
         <div class="ui-separator" role="separator"></div>
 
         <footer class="ui-dialog__foot screen-source-footer">
-          <div class="screen-source-summary">
-            <span class="screen-source-summary-icon" aria-hidden="true">
-              <i data-lucide="monitor" data-icon-size="sm"></i>
-            </span>
-            <div class="screen-source-summary-text">
-              <div class="screen-source-summary-name ellipsis" id="screenSummaryName" data-i18n="notSelected">Не выбрано</div>
-              <div class="screen-source-summary-detail ellipsis ui-field__hint" id="screenSummaryDetail">SD · 720p · 30 к/с · звук</div>
-            </div>
+          <div class="ui-segment" id="screenModeGroup" role="radiogroup" aria-label="Режим" data-i18n-aria="streamMode">
+            <button class="ui-segment__item" type="button" role="radio" aria-checked="true" data-value="games" data-i18n="modeSmooth">Плавно, 30 к/с</button>
+            <button class="ui-segment__item" type="button" role="radio" aria-checked="false" tabindex="-1" data-value="text" data-i18n="modeSharp">Чётко, 5 к/с</button>
           </div>
 
-          <div class="screen-source-footer-actions">
-            <div class="ui-segment screen-source-res-toggle" id="screenResToggle" role="radiogroup" aria-label="Качество" data-i18n-aria="quality">
-              <button class="ui-segment__item" type="button" role="radio" data-quality-preset="sd" aria-checked="true">SD</button>
-              <button class="ui-segment__item" type="button" role="radio" data-quality-preset="hd" aria-checked="false" tabindex="-1">HD</button>
-            </div>
+          <div class="ui-segment" id="screenQualityGroup" role="radiogroup" aria-label="Качество" data-i18n-aria="quality">
+            <button class="ui-segment__item" type="button" role="radio" aria-checked="true" data-value="balanced">720p</button>
+            <button class="ui-segment__item" type="button" role="radio" aria-checked="false" tabindex="-1" data-value="high">1080p</button>
+          </div>
 
-            <div class="screen-source-gear-wrap">
-              <button class="ui-icon-button ui-icon-button--size-40 screen-source-gear" id="screenSettingsGear" type="button" title="Настройки стрима" data-i18n-title="streamSettings" aria-pressed="false" aria-controls="screenSettingsPopover">
-                <i data-lucide="settings" data-icon-size="md" aria-hidden="true"></i>
-              </button>
-
-              <div class="popover__panel screen-settings-popover" id="screenSettingsPopover" hidden role="dialog" aria-label="Настройки стрима" data-i18n-aria="streamSettings">
-                <div class="ui-popover__title" id="screenModeLabel" data-i18n="streamMode">Режим стрима</div>
-                <div class="screen-settings-presets" role="radiogroup" aria-labelledby="screenModeLabel">
-                  <button class="ui-choice" id="screenModeGames" type="button" role="radio" data-mode="games" aria-pressed="true" aria-checked="true">
-                    <i data-lucide="play" data-icon-size="sm" aria-hidden="true"></i>
-                    <span class="ui-choice__text">
-                      <span data-i18n="smoothVideo">Плавное видео</span>
-                      <small class="ui-choice__description" data-i18n="smoothDetail">30 к/с · для игр и видео</small>
-                    </span>
-                    <span class="ui-radio" aria-hidden="true"></span>
-                  </button>
-                  <button class="ui-choice" id="screenModeText" type="button" role="radio" data-mode="text" aria-pressed="false" aria-checked="false" tabindex="-1">
-                    <i data-lucide="type" data-icon-size="sm" aria-hidden="true"></i>
-                    <span class="ui-choice__text">
-                      <span data-i18n="sharpPicture">Чёткая картинка</span>
-                      <small class="ui-choice__description" data-i18n="sharpDetail">5 к/с · для текста и кода</small>
-                    </span>
-                    <span class="ui-radio" aria-hidden="true"></span>
-                  </button>
-                </div>
-
-                <div class="ui-separator" role="separator"></div>
-
-                <label class="ui-setting">
-                  <span class="ui-setting__text">
-                    <span class="ui-setting__title" id="screenAudioLabel" data-i18n="streamAudio">Звук стрима</span>
-                  </span>
-                  <span class="ui-setting__control">
-                    <button class="ui-switch" id="screenAudioToggle" type="button" role="switch" aria-checked="true" aria-labelledby="screenAudioLabel">
-                      <span class="ui-switch__thumb"></span>
-                    </button>
-                  </span>
-                </label>
-
-                <label class="ui-setting" id="screenAppAudioRow" hidden>
-                  <span class="ui-setting__text">
-                    <span class="ui-setting__title" id="screenAppAudioLabel" data-i18n="windowAudioOnly">Только звук этого окна</span>
-                  </span>
-                  <span class="ui-setting__control">
-                    <button class="ui-switch" id="screenAppAudioToggle" type="button" role="switch" aria-checked="true" aria-labelledby="screenAppAudioLabel">
-                      <span class="ui-switch__thumb"></span>
-                    </button>
-                  </span>
-                </label>
-              </div>
-            </div>
-
-            <button class="ui-button ui-button--primary ui-button--size-md" id="screenSourceStart" type="button" disabled>
-              <span class="ui-button__icon">
-                <i data-lucide="play" data-icon-size="sm" data-icon-fill="true" aria-hidden="true"></i>
-              </span>
-              <span data-i18n="start">Запустить</span>
+          <div class="ui-segment screen-sound-group" id="screenSoundGroup" role="radiogroup" aria-label="Звук" data-i18n-aria="streamAudio">
+            <button class="ui-segment__item" type="button" role="radio" aria-checked="false" tabindex="-1" data-value="window" hidden>
+              <i data-lucide="volume-2" data-icon-size="sm" aria-hidden="true"></i>
+              <span data-i18n="soundWindow">Звук окна</span>
             </button>
+            <button class="ui-segment__item" type="button" role="radio" aria-checked="true" data-value="all">
+              <i data-lucide="volume-2" data-icon-size="sm" aria-hidden="true"></i>
+              <span data-i18n="soundAll">Весь звук</span>
+            </button>
+            <button class="ui-segment__item" type="button" role="radio" aria-checked="false" tabindex="-1" data-value="none" data-i18n="soundNone">Без звука</button>
           </div>
+
+          <button class="ui-button ui-button--primary ui-button--size-md screen-source-start" id="screenSourceStart" type="button" disabled>
+            <span class="ui-button__icon">
+              <i data-lucide="play" data-icon-size="sm" data-icon-fill="true" aria-hidden="true"></i>
+            </span>
+            <span data-i18n="start">Начать показ</span>
+          </button>
         </footer>
       </section>
     </main>

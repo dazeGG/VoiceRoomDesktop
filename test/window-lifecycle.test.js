@@ -102,6 +102,11 @@ function createControllerHarness({
   return { appCalls, controller, trayInstances };
 }
 
+// Menu items as short strings; separators show as '-'.
+function describeMenu(menu) {
+  return menu.map((item) => (item.type === 'separator' ? '-' : item.label));
+}
+
 describe('window lifecycle controller', () => {
   it('hides Windows titlebar close to tray', () => {
     const { controller } = createControllerHarness();
@@ -154,8 +159,8 @@ describe('window lifecycle controller', () => {
     controller.installTray();
     controller.attachMainWindow(window);
 
-    assert.equal(trayInstances[0].menu[1].label, 'Выход');
-    trayInstances[0].menu[1].click();
+    assert.equal(trayInstances[0].menu[2].label, 'Выйти из VoiceRoom');
+    trayInstances[0].menu[2].click();
 
     assert.equal(controller.isQuitRequested(), true);
     assert.deepEqual(appCalls, ['quit']);
@@ -191,16 +196,17 @@ describe('window lifecycle controller', () => {
     controller.installTray();
 
     controller.setUpdateAction({ label: 'Установить обновление 1.3.0', click: () => installs.push(true) });
-    assert.deepEqual(trayInstances[0].menu.map(({ label }) => label), [
+    assert.deepEqual(describeMenu(trayInstances[0].menu), [
       'Открыть VoiceRoom',
       'Установить обновление 1.3.0',
-      'Выход'
+      '-',
+      'Выйти из VoiceRoom'
     ]);
     trayInstances[0].menu[1].click();
     assert.deepEqual(installs, [true]);
 
     controller.setUpdateAction(null);
-    assert.deepEqual(trayInstances[0].menu.map(({ label }) => label), ['Открыть VoiceRoom', 'Выход']);
+    assert.deepEqual(describeMenu(trayInstances[0].menu), ['Открыть VoiceRoom', '-', 'Выйти из VoiceRoom']);
   });
 
   it('shows call controls, tooltip and the in-call icon only during a call', () => {
@@ -219,13 +225,13 @@ describe('window lifecycle controller', () => {
       ],
       tooltip: 'VoiceRoom — Гостиная'
     });
-    assert.deepEqual(tray.menu.map(({ label, type }) => label || type), [
+    assert.deepEqual(describeMenu(tray.menu), [
       'Открыть VoiceRoom',
-      'separator',
+      '-',
       'Выключить микрофон',
       'Отключиться',
-      'separator',
-      'Выход'
+      '-',
+      'Выйти из VoiceRoom'
     ]);
     assert.equal(tray.tooltip, 'VoiceRoom — Гостиная');
     assert.equal(tray.iconPath, 'in-call.png');
@@ -233,7 +239,7 @@ describe('window lifecycle controller', () => {
     assert.deepEqual(clicks, ['leave']);
 
     controller.setCallMenu({ inCall: false, items: [], tooltip: 'VoiceRoom' });
-    assert.deepEqual(tray.menu.map(({ label }) => label), ['Открыть VoiceRoom', 'Выход']);
+    assert.deepEqual(describeMenu(tray.menu), ['Открыть VoiceRoom', '-', 'Выйти из VoiceRoom']);
     assert.equal(tray.iconPath, 'icon.ico');
     assert.equal(tray.tooltip, 'VoiceRoom');
   });
@@ -265,24 +271,59 @@ describe('window lifecycle controller', () => {
     assert.equal(trayInstances[0].menu[2].label, 'Отключиться');
   });
 
-  it('adds a diagnostics submenu above exit', () => {
+  it('puts statistics, then the diagnostics submenu above exit', () => {
     const { controller, trayInstances } = createControllerHarness();
     const calls = [];
     controller.installTray();
     controller.setUpdateAction({ label: 'Установить обновление 1.3.1', click() {} });
+    controller.setStatisticsToggle({ isChecked: () => true, toggle: () => calls.push('toggle') });
     controller.setDiagnosticsActions({
       copyInfo: () => calls.push('copy'),
       openLogsFolder: () => calls.push('logs')
     });
 
     const menu = trayInstances[0].menu;
-    assert.deepEqual(menu.map(({ label }) => label), ['Открыть VoiceRoom', 'Установить обновление 1.3.1', 'Диагностика', 'Выход']);
-    assert.deepEqual(menu[2].submenu.map(({ label }) => label), ['Открыть папку логов', 'Скопировать информацию о системе']);
-    menu[2].submenu.forEach((item) => item.click());
-    assert.deepEqual(calls, ['logs', 'copy']);
+    assert.deepEqual(describeMenu(menu), [
+      'Открыть VoiceRoom',
+      'Установить обновление 1.3.1',
+      '-',
+      'Отправлять анонимную статистику',
+      'Диагностика',
+      '-',
+      'Выйти из VoiceRoom'
+    ]);
+    assert.equal(menu[3].type, 'checkbox');
+    assert.equal(menu[3].checked, true);
+    assert.deepEqual(menu[4].submenu.map(({ label }) => label), ['Открыть папку логов', 'Скопировать данные о системе']);
+    menu[4].submenu.forEach((item) => item.click());
+    menu[3].click();
+    assert.deepEqual(calls, ['logs', 'copy', 'toggle']);
 
     controller.setDiagnosticsActions(null);
-    assert.deepEqual(trayInstances[0].menu.map(({ label }) => label), ['Открыть VoiceRoom', 'Установить обновление 1.3.1', 'Выход']);
+    assert.deepEqual(describeMenu(trayInstances[0].menu), [
+      'Открыть VoiceRoom',
+      'Установить обновление 1.3.1',
+      '-',
+      'Отправлять анонимную статистику',
+      '-',
+      'Выйти из VoiceRoom'
+    ]);
+  });
+
+  it('never leaves a doubled, leading or trailing separator, whatever is shown', () => {
+    for (let mask = 0; mask < 16; mask += 1) {
+      const { controller, trayInstances } = createControllerHarness();
+      controller.installTray();
+      if (mask & 1) controller.setUpdateAction({ label: 'Обновить', click() {} });
+      if (mask & 2) controller.setCallMenu({ inCall: true, items: [{ label: 'Отключиться от звонка', click() {} }], tooltip: 'VoiceRoom' });
+      if (mask & 4) controller.setStatisticsToggle({ isChecked: () => false, toggle() {} });
+      if (mask & 8) controller.setDiagnosticsActions({ copyInfo() {}, openLogsFolder() {} });
+
+      const menu = describeMenu(trayInstances[0].menu);
+      assert.equal(menu[0], 'Открыть VoiceRoom', `mask ${mask}`);
+      assert.equal(menu.at(-1), 'Выйти из VoiceRoom', `mask ${mask}`);
+      assert.ok(!menu.some((item, index) => item === '-' && menu[index + 1] === '-'), `mask ${mask}: ${menu}`);
+    }
   });
 
   it('exposes the live main window only', () => {

@@ -1,7 +1,7 @@
 'use strict';
 
-// Renders the call-control icons (tray "in call" badge and taskbar toolbar
-// glyphs) into assets/call, and the per-theme app icons (window icon, Dock
+// Renders the call-control icons (tray "in call" badge and the coloured
+// taskbar toolbar tiles) into assets/call, and the per-theme app icons (window icon, Dock
 // icon, tray badge) into assets/logo/themes. Run with `npm run icons:call`
 // after changing the logo, the themes or the lucide version; the output is
 // committed.
@@ -10,6 +10,7 @@ const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const lucide = require('lucide');
+const { CALL_ICON_SIZES } = require('../electron/window/call-surfaces');
 const { APP_ICON_THEMES, DEFAULT_ACCENT, DEFAULT_APP_ICON_THEME } = require('../electron/app-icon');
 
 const OUTPUT_DIR = path.join(__dirname, '..', 'assets', 'call');
@@ -20,29 +21,51 @@ const THEME_PNG_SIZE = 512;
 const THEME_ICO_SIZES = [16, 24, 32, 48, 64, 128, 256];
 const BASE_SIZE = 16;
 const SCALES = [1, 2];
-const GLYPH_COLORS = { dark: '#1e1f22', light: '#f2f3f5' };
-const ALERT_COLOR = '#f23f43';
 const IN_CALL_DOT_COLOR = '#23a55a';
+// Taskbar tiles match the call dock: soft green when on (green in every theme
+// on purpose), soft red when off, solid red to leave. The colours are baked in
+// so one set of images reads on a light and a dark taskbar.
+// Windows gives a thumbnail button a 16px icon (at 100%) and nothing larger, so
+// the glyph fills most of the tile, and every display scale gets its own exact
+// size: a shrunken larger image turns to mush.
+const TILE_SIZE = 16;
+const TILE_RADIUS = 3.5;
+const TILE_GLYPH_SIZE = 13;
+const TILE_GLYPH_STROKE = 2.4;
+const TILE_COLORS = {
+  on: { background: '#313b24', glyph: '#c1f354' },
+  off: { background: '#43201f', glyph: '#f66d67' },
+  leave: { background: '#db4241', glyph: '#ffffff' }
+};
 const GLYPHS = [
-  { name: 'mic', icon: 'Mic', alert: false },
-  { name: 'mic-off', icon: 'MicOff', alert: true },
-  { name: 'headphones', icon: 'Headphones', alert: false },
-  { name: 'headphone-off', icon: 'HeadphoneOff', alert: true },
-  { name: 'phone-off', icon: 'PhoneOff', alert: true }
+  { name: 'mic', icon: 'Mic', tile: 'on' },
+  { name: 'mic-off', icon: 'MicOff', tile: 'off' },
+  { name: 'headphones', icon: 'Headphones', tile: 'on' },
+  { name: 'headphone-off', icon: 'HeadphoneOff', tile: 'off' },
+  { name: 'phone-off', icon: 'PhoneOff', tile: 'leave' }
 ];
 
 function escapeAttribute(value) {
   return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
-function lucideSvg(iconName, color) {
+function lucideChildren(iconName) {
   const node = lucide[iconName];
   if (!Array.isArray(node)) throw new Error(`Unknown lucide icon: ${iconName}`);
-  const children = node.map(([tag, attrs]) => {
+  return node.map(([tag, attrs]) => {
     const attributes = Object.entries(attrs).map(([key, value]) => `${key}="${escapeAttribute(value)}"`).join(' ');
     return `<${tag} ${attributes}/>`;
   }).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">${children}</svg>`;
+}
+
+// A rounded tile with the lucide glyph centred, as in the call dock buttons.
+function tileSvg(iconName, { background, glyph }) {
+  const offset = (TILE_SIZE - TILE_GLYPH_SIZE) / 2;
+  const scale = TILE_GLYPH_SIZE / 24;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${TILE_SIZE} ${TILE_SIZE}">`
+    + `<rect width="${TILE_SIZE}" height="${TILE_SIZE}" rx="${TILE_RADIUS}" fill="${background}"/>`
+    + `<g transform="translate(${offset} ${offset}) scale(${scale})" fill="none" stroke="${glyph}" stroke-width="${TILE_GLYPH_STROKE}" stroke-linecap="round" stroke-linejoin="round">${lucideChildren(iconName)}</g>`
+    + '</svg>';
 }
 
 // An ICO file is a directory of images; Windows reads PNG payloads since Vista.
@@ -147,12 +170,8 @@ async function main() {
   }
 
   for (const glyph of GLYPHS) {
-    for (const [variant, glyphColor] of Object.entries(GLYPH_COLORS)) {
-      const svg = lucideSvg(glyph.icon, glyph.alert ? ALERT_COLOR : glyphColor);
-      for (const scale of SCALES) {
-        write(outputName(`${glyph.name}-${variant}`, scale), await renderPng(window, svg, BASE_SIZE * scale));
-      }
-    }
+    const svg = tileSvg(glyph.icon, TILE_COLORS[glyph.tile]);
+    for (const size of CALL_ICON_SIZES) write(`${glyph.name}-${size}.png`, await renderPng(window, svg, size));
   }
 
   window.destroy();

@@ -60,7 +60,7 @@ describe('call control descriptions', () => {
     assert.deepEqual(describeCallControls(ACTIVE), [
       { action: 'toggle-mic', icon: 'mic', label: 'Выключить микрофон' },
       { action: 'toggle-output', icon: 'headphones', label: 'Выключить звук' },
-      { action: 'disconnect', icon: 'phone-off', label: 'Отключиться' }
+      { action: 'disconnect', icon: 'phone-off', label: 'Отключиться', menuLabel: 'Отключиться от звонка' }
     ]);
     assert.deepEqual(
       describeCallControls({ ...ACTIVE, micMuted: true, outputMuted: true }).map(({ icon, label }) => [icon, label]),

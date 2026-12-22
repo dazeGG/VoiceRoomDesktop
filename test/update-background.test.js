@@ -99,6 +99,35 @@ function createHarness(options = {}) {
 }
 
 describe('background update controller', () => {
+  it('answers a check asked by the user and shares one already running', async () => {
+    const updater = createUpdater({ available: false });
+    const { controller } = createHarness({ updater });
+    assert.equal(await controller.checkFromUser(), false, 'nothing runs before start');
+    controller.start();
+    const answers = await Promise.all([controller.checkFromUser(), controller.checkFromUser()]);
+    assert.deepEqual(answers, [true, true]);
+    assert.equal(updater.checks, 1);
+    assert.equal(await controller.checkFromUser(), true);
+    assert.equal(updater.checks, 2);
+    controller.dispose();
+    assert.equal(await controller.checkFromUser(), false);
+  });
+
+  it('tells the user that a check failed and does not check again for a ready release', async () => {
+    const failing = createHarness({ updater: createUpdater({ checkError: new Error('offline') }) });
+    failing.controller.start();
+    assert.equal(await failing.controller.checkFromUser(), false);
+    assert.equal(failing.controller.getState().phase, 'idle');
+
+    const { controller, updater } = createHarness();
+    controller.start();
+    await controller.checkFromUser();
+    await flush();
+    assert.equal(controller.getState().phase, 'ready');
+    assert.equal(await controller.checkFromUser(), true);
+    assert.equal(updater.checks, 1);
+  });
+
   it('checks once per interval after the startup gate and configures install on quit', async () => {
     const { clock, controller, updater } = createHarness({ updater: createUpdater({ available: false }) });
     controller.start();

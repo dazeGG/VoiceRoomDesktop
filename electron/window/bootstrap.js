@@ -1,6 +1,7 @@
 'use strict';
 
-const { getLocale, t } = require('../localization');
+const { t } = require('../localization');
+const { localPageQuery } = require('../local-page');
 
 const { BrowserWindow, dialog } = require('electron');
 const path = require('node:path');
@@ -13,7 +14,7 @@ function showRendererRecovery(window, details = {}, { log } = {}) {
   if (!window || window.isDestroyed()) return;
 
   log?.error?.('Renderer process gone:', details);
-  window.loadFile(path.join(__dirname, '../ui/renderer-recovery.html'), { query: { locale: getLocale() } }).catch((error) => {
+  window.loadFile(path.join(__dirname, '../ui/renderer-recovery.html'), { query: localPageQuery() }).catch((error) => {
     log?.error?.('Failed to open recovery screen:', error);
   });
 }
@@ -31,7 +32,7 @@ function loadMainApplication(window, appUrl, { dialog: dialogModule = dialog, lo
 }
 
 function showConnectionLost(window) {
-  return window.loadFile(path.join(__dirname, '../ui/connection-lost.html'), { query: { locale: getLocale() } });
+  return window.loadFile(path.join(__dirname, '../ui/connection-lost.html'), { query: localPageQuery() });
 }
 
 function installMediaDeviceFilter(webContents, { log } = {}) {
@@ -90,7 +91,7 @@ function createPickerPreviewWindow({ browserWindow = BrowserWindow, dialog: dial
     previewWindow.show();
   });
 
-  previewWindow.loadFile(path.join(__dirname, '../ui/screen-picker-preview.html'), { query: { locale: getLocale() } }).catch((error) => {
+  previewWindow.loadFile(path.join(__dirname, '../ui/screen-picker-preview.html'), { query: localPageQuery() }).catch((error) => {
     dialogModule.showErrorBox('VoiceRoom', t('previewError', { error: error.message }));
   });
 }

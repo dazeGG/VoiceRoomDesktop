@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, session, shell, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, session, shell, nativeImage, Notification, powerMonitor, powerSaveBlocker } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -16,7 +16,7 @@ const { createDeepLinkController, findDeepLinkArgument, resolveProtocolScheme } 
 const { createDiagnosticsController } = require('./diagnostics');
 const { getNativeAudioCapabilities, getNativeAudioState } = require('./native/audio');
 const { findNativeHotkeyHelper } = require('./native/hotkeys');
-const { createCallSurfaces, createWindowsTaskbarThemeReader } = require('./window/call-surfaces');
+const { createCallSurfaces } = require('./window/call-surfaces');
 const { createBackgroundThrottlingController } = require('./window/background-throttling');
 const { createSystemEventsController } = require('./system-events');
 const { createUpdateBridge } = require('./update-bridge');
@@ -35,6 +35,7 @@ const {
 } = require('./window/bootstrap');
 const { retryConnectionNow } = require('./window/connection-recovery');
 const log = require('./logger');
+const { setThemeSource } = require('./local-page');
 const { WINDOW_BACKGROUND, buildDesktopLayoutCss } = require('./shell-theme');
 const {
   configureDesktopCaptureIpc,
@@ -178,8 +179,7 @@ const privateMedia = enablePrivateVoice &&
           if (!sources.length) return undefined;
           const picked = await openDesktopCapturePickerWindow(window, sources, {streamAudioEnabled: audio});
           if (picked.cancelled || window.isDestroyed()) return undefined;
-          const video = sources.find(item => item.id === picked.sourceId);
-          if (!video) return undefined;
+          const video = picked.source;
           if (audio && picked.streamAudioEnabled && picked.appAudioOnly) return { unsupported: true };
           return { video, audio: audio && picked.streamAudioEnabled };
         }
@@ -314,9 +314,13 @@ const appIcon = createAppIconController({
   getMainWindow: () => windowLifecycle.getMainWindow(),
   log,
   nativeImage,
-  refreshTray: () => windowLifecycle.refreshTrayIcon(),
+  refreshTray: () => {
+    windowLifecycle.refreshTrayIcon();
+    overlay.refreshTheme();
+  },
   settingsStore: desktopSettings
 });
+setThemeSource(() => appIcon.getTheme());
 let backgroundUpdates = null;
 let launchInProgress = null;
 // Replaced by the guarded launcher once the single-instance lock is held.
@@ -347,6 +351,7 @@ const overlay = createOverlayController({
   appUrl: APP_URL,
   callControls,
   fs,
+  getTheme: () => appIcon.getTheme(),
   log,
   onGameModeChange: systemEvents.setGameMode,
   path,
@@ -366,13 +371,10 @@ const callSurfaces = createCallSurfaces({
   app,
   Menu,
   dispatch: (action) => callControls.dispatch(action),
+  getScaleFactor: () => require('electron').screen.getPrimaryDisplay().scaleFactor,
   log,
   nativeImage,
-  nativeTheme,
   platform: process.platform,
-  ...(process.platform === 'win32'
-    ? { taskbarTheme: createWindowsTaskbarThemeReader({ execFile: require('node:child_process').execFile, log }) }
-    : {}),
   windowLifecycle
 });
 callControls.onStateChange((state) => callSurfaces.apply(state));
@@ -473,6 +475,14 @@ function configureWindowIpc() {
 
     if (fromConnectionScreen) return retryConnectionNow(window).then(() => ({ ok: true }));
     return loadMainApplication(window, APP_URL, { dialog, log }).then(() => ({ ok: true }));
+  });
+
+  ipcMain.handle('window:open-logs', async (event) => {
+    if (!(event.senderFrame?.url || '').includes('renderer-recovery.html')) {
+      throw new Error('Logs are only available from the recovery screen.');
+    }
+    await diagnostics.openLogsFolder();
+    return { ok: true };
   });
 }
 

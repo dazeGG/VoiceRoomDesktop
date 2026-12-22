@@ -10,8 +10,9 @@ function loadUpdateGateWithMocks() {
   const windows = [];
 
   class FakeBrowserWindow extends EventEmitter {
-    constructor() {
+    constructor(options) {
       super();
+      this.options = options;
       this.closed = false;
       this.visible = false;
       this.sentStates = [];
@@ -31,7 +32,8 @@ function loadUpdateGateWithMocks() {
       return this.closed;
     }
 
-    loadFile() {
+    loadFile(file, options) {
+      this.loaded = { file, options };
       queueMicrotask(() => this.emit('ready-to-show'));
       return Promise.resolve();
     }
@@ -46,6 +48,7 @@ function loadUpdateGateWithMocks() {
   const electronMock = {
     app: {
       getAppPath: () => '',
+      getVersion: () => '1.11.0',
       isPackaged: true,
       quit: () => {}
     },
@@ -409,6 +412,346 @@ describe('runUpdateGate silent hidden launch', () => {
 
       assert.deepEqual(result, { ok: true });
       assert.equal(gate.windows.length, 0);
+    } finally {
+      gate.restore();
+    }
+  });
+});
+
+function deferred() {
+  const result = {};
+  result.promise = new Promise((resolve, reject) => {
+    result.resolve = resolve;
+    result.reject = reject;
+  });
+  return result;
+}
+
+function phases(splash) {
+  return splash.sentStates.map((state) => state.phase);
+}
+
+describe('update window', () => {
+  it('opens as a 400x440 content area with a hidden title bar that cannot be resized', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      await gate.runUpdateGate({ appUrl: 'https://voiceroom.example', autoUpdater: createAutoUpdater() });
+      const { options, loaded } = gate.windows[0];
+
+      assert.equal(options.width, 400);
+      assert.equal(options.height, 440);
+      assert.equal(options.useContentSize, true);
+      assert.equal(options.resizable, false);
+      assert.equal(options.minimizable, false);
+      assert.equal(options.maximizable, false);
+      assert.equal(options.titleBarStyle, process.platform === 'darwin' ? 'hiddenInset' : 'hidden');
+      if (process.platform === 'win32') assert.equal(options.titleBarOverlay.height, 31);
+      assert.equal(loaded.options.query.theme, 'graphite-volt');
+      assert.ok(loaded.options.query.locale);
+    } finally {
+      gate.restore();
+    }
+  });
+
+  it('sends the versions and the download size with the states', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater();
+      const download = deferred();
+      updater.checkForUpdates = async () => {
+        updater.emit('update-available', { version: '1.12.0' });
+      };
+      updater.downloadUpdate = () => download.promise;
+
+      gate.runUpdateGate({ appUrl: 'https://voiceroom.example', autoUpdater: updater });
+      await flush();
+      updater.emit('download-progress', { percent: 41.6, total: 91_400_000, transferred: 38_100_000 });
+      updater.emit('download-progress', { percent: 50 });
+      updater.emit('update-downloaded', { version: '1.12.0' });
+
+      const [checking, started, sized, unsized, installing] = gate.windows[0].sentStates;
+      assert.deepEqual([checking.phase, checking.currentVersion], ['checking', '1.11.0']);
+      assert.deepEqual(
+        [started.phase, started.currentVersion, started.nextVersion, started.progress, started.total],
+        ['downloading', '1.11.0', '1.12.0', 0, null]
+      );
+      assert.deepEqual(
+        [sized.progress, sized.transferred, sized.total, sized.nextVersion],
+        [42, 38_100_000, 91_400_000, '1.12.0']
+      );
+      assert.deepEqual([unsized.progress, unsized.transferred, unsized.total], [50, null, null]);
+      assert.deepEqual([installing.phase, installing.nextVersion, installing.currentVersion], ['installing', '1.12.0', '1.11.0']);
+    } finally {
+      gate.restore();
+    }
+  });
+});
+
+describe('runUpdateGate retry', () => {
+  it('has nothing to retry before a failure or while the site is still being checked', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater({ checkError: new Error('offline updater') });
+      const site = deferred();
+      gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: () => site.promise
+      });
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: false });
+
+      await flush();
+      assert.deepEqual(phases(gate.windows[0]), ['checking', 'update-error']);
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: false });
+
+      site.resolve(true);
+      await flush();
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: true });
+    } finally {
+      gate.restore();
+    }
+  });
+
+  it('checks again in the same window after an update error', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater({ checkError: new Error('offline updater') });
+      const resultPromise = gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: async () => true
+      });
+      await flush();
+      const splash = gate.windows[0];
+      assert.equal(splash.sentStates.at(-1).canProceed, true);
+
+      updater.checkForUpdates = async () => {
+        updater.emit('update-not-available');
+      };
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: true });
+      assert.deepEqual(await resultPromise, { ok: true });
+
+      assert.equal(gate.windows.length, 1);
+      assert.deepEqual(phases(splash), ['checking', 'update-error', 'update-error', 'checking']);
+      assert.equal(splash.closed, true);
+    } finally {
+      gate.restore();
+    }
+  });
+
+  it('takes a second click on retry as nothing', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater({ checkError: new Error('offline updater') });
+      gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: async () => true
+      });
+      await flush();
+
+      let checks = 0;
+      const check = deferred();
+      updater.checkForUpdates = () => {
+        checks += 1;
+        return check.promise;
+      };
+      const retry = gate.handlers.get('update-gate:retry');
+      const results = await Promise.all([retry(), retry()]);
+      await flush();
+
+      assert.deepEqual(results, [{ ok: true }, { ok: false }]);
+      assert.equal(checks, 1);
+      assert.deepEqual(await gate.handlers.get('update-gate:proceed')(), { ok: false }, 'enter is gone while checking');
+    } finally {
+      gate.restore();
+    }
+  });
+
+  it('checks again from the offline screen and ends on it when the site is still down', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater({ checkError: new Error('offline updater') });
+      let siteChecks = 0;
+      gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: async () => {
+          siteChecks += 1;
+          return siteChecks > 1;
+        }
+      });
+      await flush();
+      const splash = gate.windows[0];
+      assert.equal(splash.sentStates.at(-1).phase, 'site-unavailable');
+
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: true });
+      await flush();
+
+      assert.equal(siteChecks, 2);
+      assert.deepEqual(phases(splash), [
+        'checking', 'update-error', 'site-unavailable',
+        'checking', 'update-error', 'update-error'
+      ]);
+      assert.equal(splash.sentStates.at(-1).canProceed, true);
+      assert.deepEqual(await gate.handlers.get('update-gate:proceed')(), { ok: true });
+    } finally {
+      gate.restore();
+    }
+  });
+
+  it('downloads again after a failed download and cancels the one it gave up on', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater();
+      const downloads = [];
+      const tokens = [];
+      updater.checkForUpdates = async () => {
+        updater.emit('update-available', { version: '1.12.0' });
+      };
+      updater.downloadUpdate = (token) => {
+        const download = deferred();
+        downloads.push({ ...download, token });
+        return download.promise;
+      };
+
+      gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: async () => false,
+        createCancellationToken: () => {
+          const token = { cancelled: false, cancel() { this.cancelled = true; } };
+          tokens.push(token);
+          return token;
+        }
+      });
+      await flush();
+      const splash = gate.windows[0];
+
+      // The updater reports the failure first; the promise of the old download is still open.
+      updater.emit('error', new Error('connection reset'));
+      await flush();
+      assert.equal(splash.sentStates.at(-1).phase, 'site-unavailable');
+      assert.equal(tokens[0].cancelled, true);
+      assert.equal(gate.isUpdateGateBusy(), true);
+
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: true });
+      await flush();
+      assert.equal(downloads.length, 2);
+      assert.equal(downloads[1].token, tokens[1]);
+      assert.equal(tokens[1].cancelled, false);
+      const shown = splash.sentStates.length;
+
+      downloads[0].reject(new Error('cancelled late'));
+      await flush();
+
+      assert.equal(splash.sentStates.length, shown, 'the old failure changed nothing');
+      assert.equal(splash.sentStates.at(-1).phase, 'downloading');
+      assert.equal(tokens[1].cancelled, false);
+
+      updater.emit('update-downloaded', { version: '1.12.0' });
+      assert.equal(splash.sentStates.at(-1).phase, 'installing');
+      downloads[1].resolve();
+      await flush();
+    } finally {
+      gate.restore();
+    }
+  });
+
+  it('ignores an old check that rejects after the retry started', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater();
+      const first = deferred();
+      let siteChecks = 0;
+      updater.checkForUpdates = () => {
+        updater.emit('error', new Error('timed out'));
+        return first.promise;
+      };
+
+      const resultPromise = gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: async () => {
+          siteChecks += 1;
+          return true;
+        }
+      });
+      await flush();
+
+      const second = deferred();
+      updater.checkForUpdates = () => second.promise;
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: true });
+      await flush();
+
+      first.reject(new Error('the old check gave up'));
+      await flush();
+      assert.equal(siteChecks, 1, 'no new failure for the new attempt');
+      assert.equal(gate.windows[0].sentStates.at(-1).phase, 'checking');
+
+      updater.emit('update-not-available');
+      second.resolve();
+      assert.deepEqual(await resultPromise, { ok: true });
+    } finally {
+      gate.restore();
+    }
+  });
+
+  it('starts the timers over for the new attempt', async () => {
+    const gate = loadUpdateGateWithMocks();
+    const originalSetTimeout = global.setTimeout;
+    const originalClearTimeout = global.clearTimeout;
+    const pending = new Set();
+    try {
+      global.setTimeout = (handler, timeout, ...args) => {
+        const timer = originalSetTimeout(handler, timeout, ...args);
+        if (timeout >= 30_000) pending.add(timer);
+        return timer;
+      };
+      global.clearTimeout = (timer) => {
+        pending.delete(timer);
+        return originalClearTimeout(timer);
+      };
+
+      const updater = createAutoUpdater({ checkError: new Error('offline updater') });
+      gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: async () => true
+      });
+      await flush();
+      assert.equal(pending.size, 0, 'a failed attempt leaves no timer');
+
+      updater.checkForUpdates = () => new Promise(() => {});
+      await gate.handlers.get('update-gate:retry')();
+      assert.equal(pending.size, 1, 'one check timer for the new attempt');
+      assert.equal(updater.listenerCount('error'), 1);
+    } finally {
+      global.setTimeout = originalSetTimeout;
+      global.clearTimeout = originalClearTimeout;
+      for (const timer of pending) originalClearTimeout(timer);
+      gate.restore();
+    }
+  });
+
+  it('does nothing when the window was closed', async () => {
+    const gate = loadUpdateGateWithMocks();
+    try {
+      const updater = createAutoUpdater({ checkError: new Error('offline updater') });
+      let checks = 0;
+      gate.runUpdateGate({
+        appUrl: 'https://voiceroom.example',
+        autoUpdater: updater,
+        checkSiteAvailability: async () => false
+      });
+      await flush();
+      gate.windows[0].close();
+      updater.checkForUpdates = async () => {
+        checks += 1;
+      };
+
+      assert.deepEqual(await gate.handlers.get('update-gate:retry')(), { ok: false });
+      assert.equal(checks, 0);
     } finally {
       gate.restore();
     }

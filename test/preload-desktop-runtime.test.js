@@ -171,7 +171,9 @@ test('preload installs desktop markers without native capture contract modules',
   ]);
 
   const update = exposed.get('voiceRoomDesktopUpdate');
-  assert.deepEqual(Object.keys(update), ['getState', 'install', 'onState']);
+  assert.deepEqual(Object.keys(update), ['check', 'getState', 'install', 'onState']);
+  update.check();
+  assert.deepEqual(invoked.at(-1), ['desktop-update:check']);
   update.getState();
   assert.deepEqual(invoked.at(-1), ['desktop-update:get-state']);
   update.install();

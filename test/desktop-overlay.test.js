@@ -109,6 +109,7 @@ function createHarness(t, { backend, screenToDipRect, onGameModeChange, autoRead
   const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-room-overlay-'));
   t.after(() => fs.rmSync(userDataPath, { force: true, recursive: true }));
   const windows = [];
+  const theme = { current: 'graphite-volt' };
   const handlers = new Map();
   const invokeFromOverlay = (window, channel, ...args) =>
     handlers.get(channel)({ sender: window.webContents }, ...args);
@@ -160,6 +161,7 @@ function createHarness(t, { backend, screenToDipRect, onGameModeChange, autoRead
       return watcher;
     },
     fs,
+    getTheme: () => theme.current,
     log: { warn() {} },
     ...(onGameModeChange ? { onGameModeChange } : {}),
     path,
@@ -179,7 +181,7 @@ function createHarness(t, { backend, screenToDipRect, onGameModeChange, autoRead
     isTrustedFrame: () => true
   });
   t.after(() => controller.dispose());
-  return { advance, callControls, controller, invokeFromOverlay, jobs, watcher, windows };
+  return { advance, callControls, controller, invokeFromOverlay, jobs, theme, watcher, windows };
 }
 
 function lastState(window) {
@@ -237,14 +239,14 @@ describe('desktop overlay placement and health', () => {
     const { callControls, controller, windows } = createHarness(t, { backend: 'native', screenToDipRect: halveRect });
     startCall(callControls, controller);
     controller.handleForeground(SECOND_MONITOR_GAME);
-    assert.deepEqual(windows[0].bounds, { height: 48, width: 52, x: 1456, y: 16 });
+    assert.deepEqual(windows[0].bounds, { height: 48, width: 52, x: 1450, y: 10 });
   });
 
   it('uses PowerShell bounds as they are, since Windows already scales them', (t) => {
     const { callControls, controller, windows } = createHarness(t, { backend: 'powershell', screenToDipRect: halveRect });
     startCall(callControls, controller);
     controller.handleForeground(SECOND_MONITOR_GAME);
-    assert.deepEqual(windows[0].bounds, { height: 48, width: 52, x: 2896, y: 16 });
+    assert.deepEqual(windows[0].bounds, { height: 48, width: 52, x: 2890, y: 10 });
   });
 
   it('reports current game bounds in DIP even with the HUD disabled', (t) => {
@@ -390,7 +392,7 @@ describe('desktop overlay controller', () => {
     assert.equal(windows.length, 1);
     assert.equal(windows[0].visible, true);
     assert.equal(windows[0].alwaysOnTop.at(-1)[1], 'screen-saver');
-    assert.deepEqual(windows[0].bounds, { height: 48, width: 52, x: 16, y: 16 });
+    assert.deepEqual(windows[0].bounds, { height: 48, width: 52, x: 10, y: 10 });
     assert.match(windows[0].loaded.replace(/\\/g, '/'), /ui\/overlay.html$/);
   });
 
@@ -509,15 +511,21 @@ describe('desktop overlay controller', () => {
     watcher.report(CS2);
     const second = windows[1];
     assert.equal(second.visible, false);
-    assert.deepEqual(second.loadOptions.query, { locale: 'fr' });
+    assert.deepEqual(second.loadOptions.query, { locale: 'fr', theme: 'graphite-volt' });
     assert.throws(() => invokeFromOverlay(first, SIZE_CHANNEL, { width: 900, height: 600 }), /overlay window/);
     invokeFromOverlay(second, READY_CHANNEL);
     assert.equal(lastState(second).participants[0].name, 'Alice');
-    assert.deepEqual(lastState(second).settings, { anchor: 'bottom-right', avatarSize: 'large', showNames: true });
+    assert.deepEqual(lastState(second).settings, {
+      anchor: 'bottom-right',
+      avatarSize: 'large',
+      nameBackground: 60,
+      nameMode: 'always',
+      showViewers: true
+    });
     assert.equal(second.visible, false);
     invokeFromOverlay(second, SIZE_CHANNEL, { width: 200, height: 50 });
     assert.equal(second.visible, true);
-    assert.deepEqual(second.bounds, { width: 200, height: 50, x: 1704, y: 1014 });
+    assert.deepEqual(second.bounds, { width: 200, height: 50, x: 1710, y: 1020 });
   });
 
   it('keeps the overlay over a background game until it is covered, minimized or closed', (t) => {
@@ -570,6 +578,89 @@ describe('desktop overlay controller', () => {
     assert.equal(controller.getSettings().showNames, true);
   });
 
+  it('keeps showNames for older web apps and maps it onto nameMode', (t) => {
+    const { controller } = createHarness(t);
+    assert.equal(controller.getSettings().showNames, true);
+    assert.equal(controller.setSettings({ showNames: false }).nameMode, 'never');
+    assert.equal(controller.getSettings().showNames, false);
+    assert.equal(controller.setSettings({ showNames: true }).nameMode, 'always');
+    controller.setSettings({ nameMode: 'speaking' });
+    assert.equal(controller.getSettings().showNames, true);
+    assert.equal(controller.setSettings({ showNames: true }).nameMode, 'speaking');
+    assert.equal(controller.setSettings({ showNames: false }).nameMode, 'never');
+  });
+
+  it('keeps the user values when a patch carries invalid ones', (t) => {
+    const { controller } = createHarness(t);
+    controller.setSettings({ nameBackground: 35, nameMode: 'speaking', participants: 'speaking', showViewers: false });
+    const next = controller.setSettings({ nameBackground: 'x', nameMode: 'x', participants: 'x', showViewers: 'x' });
+    assert.equal(next.nameBackground, 35);
+    assert.equal(next.nameMode, 'speaking');
+    assert.equal(next.participants, 'speaking');
+    assert.equal(next.showViewers, false);
+    assert.equal(controller.setSettings({ nameBackground: 1000 }).nameBackground, 80);
+  });
+
+  it('sends the theme and resends it on refreshTheme', (t) => {
+    const { callControls, controller, theme, windows } = createHarness(t);
+    controller.attachMainWindow(new FakeMainWindow());
+    callControls.setState(new FakeSender(), { active: true, roomId: 'abc123', roomName: 'Гостиная' });
+    controller.handleForeground(CS2);
+    assert.equal(lastState(windows[0]).theme, 'graphite-volt');
+    const sentBefore = windows[0].webContents.sent.length;
+    theme.current = 'graphite-coral';
+    controller.refreshTheme();
+    assert.equal(windows[0].webContents.sent.length, sentBefore + 1);
+    assert.equal(lastState(windows[0]).theme, 'graphite-coral');
+  });
+
+  it('lists only speakers and shows the first speaker without waiting for a stale size', (t) => {
+    const { callControls, controller, invokeFromOverlay, windows } = createHarness(t, { autoReady: false });
+    controller.attachMainWindow(new FakeMainWindow());
+    controller.setSettings({ participants: 'speaking' });
+    callControls.setState(new FakeSender(), { active: true, roomId: 'abc123', roomName: 'Гостиная' });
+    controller.handleForeground(CS2);
+    const window = windows[0];
+    controller.setSnapshot({ participants: [{ id: 'a', name: 'Ann' }, { id: 'b', name: 'Bob' }] });
+    invokeFromOverlay(window, READY_CHANNEL);
+    assert.deepEqual(lastState(window).participants, []);
+    assert.equal(window.visible, false);
+    assert.equal(window.destroyed, false);
+
+    // The first speaker is sent at once; the window waits only for the page to measure it.
+    controller.setSnapshot({ participants: [{ id: 'a', name: 'Ann', speaking: true }, { id: 'b', name: 'Bob' }] });
+    assert.deepEqual(lastState(window).participants.map((participant) => participant.id), ['a']);
+    assert.equal(window.visible, false);
+    invokeFromOverlay(window, SIZE_CHANNEL, { height: 48, width: 150 });
+    assert.equal(window.visible, true);
+    assert.equal(window.bounds.width, 150);
+
+    // Everyone stops talking: hidden, kept alive, and the next speaker is measured again.
+    controller.setSnapshot({ participants: [{ id: 'a', name: 'Ann' }, { id: 'b', name: 'Bob' }] });
+    assert.equal(window.visible, false);
+    assert.equal(window.destroyed, false);
+    controller.setSnapshot({ participants: [{ id: 'a', name: 'Ann' }, { id: 'b', name: 'Bob', speaking: true }] });
+    assert.equal(window.visible, false);
+    invokeFromOverlay(window, SIZE_CHANNEL, { height: 48, width: 120 });
+    assert.equal(window.visible, true);
+    assert.equal(window.bounds.width, 120);
+
+    controller.setSettings({ participants: 'all' });
+    assert.equal(lastState(window).participants.length, 2);
+  });
+
+  it('does not let the hidden-window disposal timer remove a window waiting for a speaker', (t) => {
+    const { advance, callControls, controller, windows } = createHarness(t);
+    controller.attachMainWindow(new FakeMainWindow());
+    controller.setSettings({ participants: 'speaking' });
+    callControls.setState(new FakeSender(), { active: true, roomId: 'abc123', roomName: 'Гостиная' });
+    controller.handleForeground(CS2);
+    controller.setSnapshot({ participants: [{ id: 'a', name: 'Ann' }] });
+    advance(OVERLAY_HIDDEN_GRACE_MS * 2);
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].destroyed, false);
+  });
+
   it('lets the user allowlist a custom executable as a game', (t) => {
     const { callControls, controller, windows } = createHarness(t);
     controller.attachMainWindow(new FakeMainWindow());
@@ -619,7 +710,8 @@ describe('desktop overlay controller', () => {
         name: 'Ann',
         outputMuted: true,
         speaking: true,
-        streaming: true
+        streaming: true,
+        watching: true
       }]
     });
     const state = lastState(windows[0]);
@@ -629,7 +721,14 @@ describe('desktop overlay controller', () => {
     assert.equal(participant.micMuted, true);
     assert.equal(participant.outputMuted, true);
     assert.equal(participant.streaming, true);
-    assert.deepEqual(state.settings, { anchor: 'top-left', avatarSize: 'medium', showNames: true });
+    assert.equal(participant.watching, true);
+    assert.deepEqual(state.settings, {
+      anchor: 'top-left',
+      avatarSize: 'medium',
+      nameBackground: 60,
+      nameMode: 'always',
+      showViewers: true
+    });
 
     // The overlay page mirrors rows in the right corners, so it needs the anchor.
     controller.setSettings({ anchor: 'bottom-right' });
@@ -642,8 +741,11 @@ describe('desktop overlay controller', () => {
     controller.startPreview();
     assert.equal(windows[0].visible, true);
     const state = lastState(windows[0]);
-    assert.equal(state.participants.length, 2);
-    assert.deepEqual(state.participants.map((participant) => participant.speaking), [true, false]);
+    assert.equal(state.participants.length, 4);
+    assert.deepEqual(state.participants.map((participant) => participant.speaking), [true, false, false, false]);
+    assert.ok(state.participants.some((participant) => participant.watching));
+    assert.ok(state.participants.some((participant) => participant.micMuted));
+    assert.ok(state.participants.some((participant) => participant.outputMuted));
     advance(PREVIEW_MS);
     assert.equal(windows[0].visible, false);
     assert.equal(jobs.size, 1);

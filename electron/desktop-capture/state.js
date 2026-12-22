@@ -1,6 +1,6 @@
 'use strict';
 
-const { getLocale, t } = require('../localization');
+const { t } = require('../localization');
 
 const { BrowserWindow, desktopCapturer, webContents } = require('electron');
 const path = require('node:path');
@@ -19,6 +19,7 @@ const {
   isTrustedOrigin,
   openMacScreenCaptureSettings
 } = require('../security');
+const { localPageQuery } = require('../local-page');
 const { WINDOW_BACKGROUND } = require('../shell-theme');
 
 const DESKTOP_CAPTURE_PENDING_TTL_MS = 15_000;
@@ -189,6 +190,37 @@ function getOwnDesktopCaptureSourceIds() {
   return ids;
 }
 
+// Asks whether a window is still listed. A failed or empty answer means "do not
+// know", never "gone": the check must not stop a share that would have started.
+// One retry covers a window that is briefly off the list while it repaints.
+async function isDesktopCaptureWindowSourceGone(sourceId) {
+  if (!String(sourceId || '').startsWith('window:')) return false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const listed = await desktopCapturer.getSources({
+        fetchWindowIcons: false,
+        thumbnailSize: { height: 0, width: 0 },
+        types: ['window']
+      });
+      if (!listed.length || listed.some((source) => source.id === sourceId)) return false;
+    } catch {
+      return false;
+    }
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return true;
+}
+
+// Re-reads the list for an open picker and keeps the snapshot that resolves the
+// final choice in step with it.
+async function refreshDesktopCapturePickerSources(session) {
+  const sources = await getDesktopCaptureSources();
+  if (session.settled) return session.sources;
+  session.sources = sources;
+  if (session.frameKey) storeDesktopCaptureSourceSnapshot(session.frameKey, sources);
+  return sources;
+}
+
 function storeDesktopCaptureSourceSnapshot(frameKey, sources) {
   clearDesktopCaptureSourceSnapshot(frameKey);
 
@@ -355,6 +387,7 @@ function openDesktopCapturePickerWindow(parentWindow, sources, options = {}) {
       defaultFpsId: normalizeScreenFpsId(options.fpsId),
       defaultQualityId: normalizeScreenQualityId(options.qualityId),
       defaultStreamAudioEnabled: options.streamAudioEnabled !== false,
+      frameKey: options.frameKey || '',
       reject,
       resolve,
       sessionId,
@@ -373,7 +406,7 @@ function openDesktopCapturePickerWindow(parentWindow, sources, options = {}) {
       }
     });
     pickerWindow.loadFile(path.join(__dirname, '../ui/screen-picker-preview.html'), {
-      query: { sessionId, locale: getLocale() }
+      query: localPageQuery({ sessionId })
     }).catch((error) => {
       rejectDesktopCapturePickerSession(session, error);
     });
@@ -402,10 +435,12 @@ function resolveDesktopCapturePickerSession(session, selection) {
   session.settled = true;
   desktopCapturePickerSessions.delete(session.sessionId);
 
-  if (!session.sources.some((source) => source.id === selection.sourceId)) {
+  // The picker may have refreshed the list its caller started with.
+  const source = session.sources.find((item) => item.id === selection.sourceId);
+  if (!source) {
     session.reject(new Error(t('sourceGone')));
   } else {
-    session.resolve(selection);
+    session.resolve({ ...selection, source });
   }
 
   if (!session.window.isDestroyed()) session.window.close();
@@ -440,10 +475,12 @@ module.exports = {
   clearChromiumCaptureOwners,
   getStreamAudioWindow,
   isDesktopCaptureBusy,
+  isDesktopCaptureWindowSourceGone,
   isNativeOnlyScreenCaptureEligible,
   openDesktopCapturePickerWindow,
   peekPendingDesktopCaptureSource,
   recordGrantedDesktopCapture,
+  refreshDesktopCapturePickerSources,
   rejectDesktopCapturePickerSession,
   resolveDesktopCapturePickerSession,
   serializeDesktopSource,

@@ -6,6 +6,7 @@
 // (policies/update-background.js) does the checking and downloading; this only
 // mirrors its phase and forwards the install request.
 const GET_STATE_CHANNEL = 'desktop-update:get-state';
+const CHECK_CHANNEL = 'desktop-update:check';
 const INSTALL_CHANNEL = 'desktop-update:install';
 const STATE_CHANNEL = 'desktop-update:state';
 
@@ -67,6 +68,14 @@ function createUpdateBridge({ isTrustedUrl = () => true, log = console } = {}) {
       }
       return getState();
     });
+    // `ok: false`: the check failed, or this build does not update itself.
+    ipcMain.handle(CHECK_CHANNEL, async (event) => {
+      if (!isTrustedFrame(event.senderFrame)) {
+        throw new Error('Desktop updates can only be checked from the configured VoiceRoom URL.');
+      }
+      const ok = (await updater?.checkFromUser?.()) === true;
+      return { ...getState(), ok };
+    });
     ipcMain.handle(INSTALL_CHANNEL, (event) => {
       if (!isTrustedFrame(event.senderFrame)) {
         throw new Error('Desktop updates can only be installed from the configured VoiceRoom URL.');
@@ -88,6 +97,7 @@ function createUpdateBridge({ isTrustedUrl = () => true, log = console } = {}) {
 }
 
 module.exports = {
+  CHECK_CHANNEL,
   GET_STATE_CHANNEL,
   INSTALL_CHANNEL,
   STATE_CHANNEL,

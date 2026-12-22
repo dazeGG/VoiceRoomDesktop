@@ -7,6 +7,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
+  CHECK_CHANNEL,
   GET_STATE_CHANNEL,
   INSTALL_CHANNEL,
   STATE_CHANNEL,
@@ -115,4 +116,21 @@ test('nothing installs without a downloaded release, without an updater or from 
   updater.state = { phase: 'ready', version: '1.5.0' };
   assert.throws(() => ipc.invoke(INSTALL_CHANNEL, { url: 'https://evil.example/' }), /configured VoiceRoom URL/);
   assert.deepEqual(updater.installs, []);
+});
+
+test('the page can ask for a check and learns whether it worked', async () => {
+  const bridge = createUpdateBridge({ isTrustedUrl, log: quietLog });
+  const ipc = fakeIpc();
+  bridge.configureIpc({ ipcMain: ipc.ipcMain, isTrustedFrame });
+  // A development build has no updater.
+  assert.deepEqual(await ipc.invoke(CHECK_CHANNEL), { status: 'none', version: '', ok: false });
+
+  const updater = fakeUpdater();
+  let result = true;
+  updater.checkFromUser = async () => result;
+  bridge.attachUpdater(updater);
+  assert.deepEqual(await ipc.invoke(CHECK_CHANNEL), { status: 'none', version: '', ok: true });
+  result = false;
+  assert.equal((await ipc.invoke(CHECK_CHANNEL)).ok, false);
+  await assert.rejects(ipc.invoke(CHECK_CHANNEL, { url: 'https://evil.test/' }), /configured VoiceRoom URL/);
 });

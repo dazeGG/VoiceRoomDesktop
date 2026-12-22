@@ -1,6 +1,7 @@
 'use strict';
 
-const { getLocale, t } = require('../localization');
+const { localPageQuery } = require('../local-page');
+const { t } = require('../localization');
 
 const { net, session } = require('electron');
 const path = require('node:path');
@@ -152,7 +153,7 @@ function createAppBootstrap({
         previewWindow.show();
       });
 
-      previewWindow.loadFile(path.join(__dirname, '../ui/screen-picker-preview.html'), { query: { locale: getLocale() } }).catch((error) => {
+      previewWindow.loadFile(path.join(__dirname, '../ui/screen-picker-preview.html'), { query: localPageQuery() }).catch((error) => {
         dialog.showErrorBox('VoiceRoom', t('previewError', { error: error.message }));
       });
       return;

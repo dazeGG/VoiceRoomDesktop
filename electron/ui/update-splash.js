@@ -1,61 +1,159 @@
+// @ts-check
 'use strict';
 
 const t = window.voiceRoomI18n.t;
+const gate = window.voiceRoomUpdateGate;
+/** @type {any} */
 let lastState = null;
+let busy = false;
+
+/** @param {string} id */
+function byId(id) {
+  return /** @type {HTMLElement} */ (document.getElementById(id));
+}
 
 const elements = {
-  message: document.querySelector('#updateMessage'),
-  progress: document.querySelector('#updateProgress'),
-  progressBar: document.querySelector('#updateProgressBar'),
-  progressLabel: document.querySelector('#updateProgressLabel'),
-  proceed: document.querySelector('#updateProceed'),
-  quit: document.querySelector('#updateQuit'),
-  title: document.querySelector('#updateTitle')
+  mark: byId('updateMark'),
+  percent: byId('updatePercent'),
+  primary: /** @type {HTMLButtonElement} */ (byId('updatePrimary')),
+  secondary: /** @type {HTMLButtonElement} */ (byId('updateSecondary')),
+  text: byId('updateText'),
+  title: byId('updateTitle'),
+  versions: byId('updateVersions')
 };
 
-const phaseTitles = {
-  blocked: 'phaseBlocked',
-  checking: 'phaseChecking',
-  downloading: 'phaseDownloading',
-  installing: 'phaseInstalling',
-  'site-unavailable': 'phaseSiteUnavailable',
-  'update-error': 'phaseUpdateError'
-};
-
-elements.proceed.addEventListener('click', () => {
-  window.voiceRoomUpdateGate?.proceed?.().catch(() => {});
-});
-
-elements.quit.addEventListener('click', () => {
-  window.voiceRoomUpdateGate?.quit?.().catch(() => {});
-});
-
-if (window.voiceRoomUpdateGate?.onState) {
-  window.voiceRoomUpdateGate.onState(renderState);
+/** @param {unknown} value */
+function isNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
 }
 
+/** @param {unknown} bytes */
+function toMegabytes(bytes) {
+  return Math.round(/** @type {number} */ (bytes) / 1e6);
+}
+
+/**
+ * @typedef {{ label: string, run: () => Promise<unknown> | undefined }} UpdateAction
+ * @typedef {{
+ *   actions: UpdateAction[],
+ *   mark: VoiceRoomMarkKind,
+ *   percent: number | null,
+ *   text: string,
+ *   title: string,
+ *   versions: Array<string | { text: string, strong: boolean }>
+ * }} UpdateView
+ */
+
+/**
+ * What the window shows for a state of the gate. Anything the state lacks is
+ * left out, never replaced with 0 or NaN.
+ * @param {any} state
+ * @returns {UpdateView}
+ */
+function describe(state) {
+  const current = state?.currentVersion || '';
+  const next = state?.nextVersion || '';
+  const base = { actions: [], mark: /** @type {VoiceRoomMarkKind} */ ('scan'), percent: null, text: '', title: '', versions: [] };
+
+  switch (state?.phase) {
+    case 'downloading': {
+      const progress = isNumber(state.progress) ? state.progress : null;
+      const size = isNumber(state.transferred) && isNumber(state.total) && state.total > 0
+        ? t('updDownloadSize', { done: toMegabytes(state.transferred), total: toMegabytes(state.total) })
+        : '';
+      return {
+        ...base,
+        mark: 'load',
+        percent: progress,
+        text: t('updDownloadText'),
+        title: t('updDownloadTitle'),
+        versions: [size && { text: size, strong: true }, current && next && `${current} → ${next}`].filter(Boolean)
+      };
+    }
+    case 'installing':
+      return { ...base, mark: 'install', text: t('updInstallText'), title: t('updInstallTitle'), versions: [next] };
+    case 'update-error':
+      if (!state.canProceed) {
+        return { ...base, text: t('updErrorChecking'), title: t('updErrorTitle'), versions: [current] };
+      }
+      return {
+        ...base,
+        actions: [{ label: 'enterApp', run: () => gate?.proceed() }, { label: 'tryAgain', run: () => gate?.retry() }],
+        mark: 'error',
+        text: t('updErrorEnter'),
+        title: t('updErrorTitle')
+      };
+    case 'site-unavailable':
+      return {
+        ...base,
+        actions: [{ label: 'checkAgain', run: () => gate?.retry() }, { label: 'close', run: () => gate?.quit() }],
+        mark: 'lost',
+        text: t('updOfflineText'),
+        title: t('connectionTitle')
+      };
+    default:
+      return { ...base, text: t('updCheckText'), title: t('updCheckTitle'), versions: [current] };
+  }
+}
+
+/**
+ * @param {HTMLButtonElement} button
+ * @param {UpdateAction | undefined} action
+ */
+function showAction(button, action) {
+  const wasHidden = button.hidden;
+  button.hidden = !action;
+  if (!action) return false;
+  button.textContent = t(action.label);
+  button.onclick = () => {
+    if (busy) return;
+    busy = true;
+    Promise.resolve(action.run())
+      .catch(() => {})
+      .finally(() => {
+        busy = false;
+      });
+  };
+  return wasHidden;
+}
+
+/** @param {HTMLElement} element @param {string} value */
+function setText(element, value) {
+  if (element.textContent !== value) element.textContent = value;
+}
+
+/** @param {any} state */
 function renderState(state) {
   lastState = state;
-  const phase = state?.phase || 'checking';
-  elements.title.textContent = t(phaseTitles[phase] || 'phaseChecking');
-  const messages = { checking: 'checkingUpdate', downloading: 'downloadingUpdate', installing: 'installingUpdate', 'site-unavailable': 'siteUnavailable' };
-  elements.message.textContent = phase === 'update-error'
-    ? `${t('updateError')} ${t(state?.canProceed ? 'proceedWithoutUpdate' : 'checkingSite')}`
-    : messages[phase] ? t(messages[phase]) : state?.message || t('checkingUpdate');
-  elements.message.classList.toggle('is-error', Boolean(state?.blocked));
+  const view = describe(state);
 
-  const showProgress = phase === 'downloading' || phase === 'installing';
-  elements.progress.hidden = !showProgress;
-  elements.progressLabel.hidden = !showProgress;
+  setText(elements.title, view.title);
+  setText(elements.text, view.text);
+  window.voiceRoomMark.set(elements.mark, view.mark, view.percent ?? 0);
 
-  if (showProgress) {
-    const progress = Number.isFinite(state?.progress) ? state.progress : 0;
-    elements.progressBar.style.setProperty('--progress-value', `${progress}%`);
-    elements.progressBar.parentElement?.setAttribute('aria-valuenow', String(progress));
-    elements.progressLabel.textContent = `${progress}%`;
+  elements.percent.hidden = view.percent === null;
+  if (view.percent !== null) {
+    elements.percent.setAttribute('aria-valuenow', String(view.percent));
+    setText(elements.percent, `${view.percent}%`);
   }
 
-  elements.proceed.hidden = !state?.canProceed;
-  elements.quit.hidden = !state?.blocked;
+  const pieces = view.versions.filter(Boolean);
+  elements.versions.hidden = pieces.length === 0;
+  elements.versions.replaceChildren(...pieces.flatMap((piece, index) => {
+    const node = document.createElement('span');
+    if (typeof piece === 'string') node.textContent = piece;
+    else {
+      node.textContent = piece.text;
+      node.className = 'update-size';
+    }
+    return index === 0 ? [node] : [' · ', node];
+  }));
+
+  const primaryAppeared = showAction(elements.primary, view.actions[0]);
+  showAction(elements.secondary, view.actions[1]);
+  if (primaryAppeared) elements.primary.focus();
 }
+
+if (gate?.onState) gate.onState(renderState);
+renderState(lastState);
 window.voiceRoomI18n.subscribe(() => renderState(lastState));

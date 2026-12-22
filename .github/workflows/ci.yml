@@ -43,6 +43,9 @@ jobs:
       - name: Check syntax
         run: npm run check
 
+      - name: Check types
+        run: npm run typecheck
+
       - name: Run tests
         run: xvfb-run -a npm test
 

@@ -102,8 +102,13 @@ function isStats(payload, owner = false) {
     'silentConcealedSamples', 'concealmentEvents', 'totalSamplesReceived', 'packetsLost', 'rtt',
     'captureSessions', 'renderSessions'];
   const extended = [...fields, 'renderGeneration', 'renderPulls', 'lastRenderPullAgeMs'];
-  const hasRenderHealth = (exact(payload, extended) ||
-    (exact(payload, [...extended, 'packetsReceived']) && count(payload.packetsReceived)))
+  const diagnostics = ['playoutRunning', 'receiveStreams', 'requestedTracks', 'desiredTracks', 'attachedTracks'];
+  const hasDiagnostics = Object.hasOwn(payload, 'playoutRunning');
+  if (hasDiagnostics && !(typeof payload.playoutRunning === 'boolean'
+      && diagnostics.slice(1).every((key) => count(payload[key])))) return false;
+  const render = hasDiagnostics ? [...extended, ...diagnostics] : extended;
+  const hasRenderHealth = (exact(payload, render) ||
+    (exact(payload, [...render, 'packetsReceived']) && count(payload.packetsReceived)))
     && count(payload.renderGeneration) && nullable(payload.renderPulls, count)
     && nullable(payload.lastRenderPullAgeMs, count);
   return (hasRenderHealth || exact(payload, fields))

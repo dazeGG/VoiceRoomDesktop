@@ -978,6 +978,13 @@ int32_t AdmProxy::StopPlayout() {
   });
 }
 
+bool AdmProxy::PlayoutStarted() const {
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    return playing_;
+  });
+}
+
 bool AdmProxy::Playing() const {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);

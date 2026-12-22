@@ -23,7 +23,9 @@ const FALLBACK_REASONS = new Set([
   'handoff_stalled', 'helper_fault', 'helper_stopped', 'mute_failed', 'mute_refused',
   'preference_disabled', 'renewal_unreachable', 'start_failed', 'start_refused', 'stats_stalled',
   'track_volume_limit', 'transport_disconnected', 'unmute_failed', 'unmute_refused',
-  'unsupported_output', 'unsupported_volume', 'update_failed', 'update_refused'
+  'unsupported_output', 'unsupported_volume', 'update_failed', 'update_refused',
+  'capture_failed', 'capture_interrupted', 'media_failed', 'output_lost', 'ownership_lost',
+  'processing_failed', 'realtime_disconnected', 'renewal_failed', 'snapshot_failed'
 ]);
 
 function resolveVoiceOrigins(trustedOrigin, configured = '') {
@@ -152,6 +154,11 @@ function observeVoiceHealth(health, { kind, payload }) {
     health.renderSessions = payload.renderSessions;
     health.renderGeneration = payload.renderGeneration;
     health.renderPulls = payload.renderPulls;
+    health.playoutRunning = payload.playoutRunning;
+    health.receiveStreams = payload.receiveStreams;
+    health.requestedTracks = payload.requestedTracks;
+    health.desiredTracks = payload.desiredTracks;
+    health.attachedTracks = payload.attachedTracks;
     if (Number.isSafeInteger(payload.packetsReceived) && payload.packetsReceived > (health.packets ?? 0)) {
       health.packetAt = health.statsAt;
     }
@@ -175,6 +182,9 @@ function logVoiceEnd(log, health, reason) {
       output: health.output ?? null, muted: health.muted, renderSessions: health.renderSessions ?? null,
       requestedOutput: health.requestedOutput ?? null, renderGeneration: health.renderGeneration ?? null,
       renderPulls: health.renderPulls ?? null, sinceRenderPullMs: age(health.lastPullAt),
+      playoutRunning: health.playoutRunning ?? null, receiveStreams: health.receiveStreams ?? null,
+      requestedTracks: health.requestedTracks ?? null, desiredTracks: health.desiredTracks ?? null,
+      attachedTracks: health.attachedTracks ?? null,
       sincePacketProgressMs: age(health.packetAt),
       sinceStatsMs: age(health.statsAt), sinceMediaProgressMs: age(health.progressAt)
     });

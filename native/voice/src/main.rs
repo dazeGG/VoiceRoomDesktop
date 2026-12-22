@@ -296,6 +296,26 @@ impl Session {
         json!({ "state": state })
     }
 
+    // Counts only: how far the requested tracks got, as the SDK sees them. What
+    // WebRTC itself holds is counted from its stats report.
+    fn track_counts(&self) -> Value {
+        let (mut desired, mut attached) = (0_usize, 0_usize);
+        for participant in self.room.remote_participants().into_values() {
+            for publication in participant.track_publications().into_values() {
+                if self.tracks.contains(publication.sid().as_str()) {
+                    desired += usize::from(publication.is_desired());
+                    attached +=
+                        usize::from(matches!(publication.track(), Some(RemoteTrack::Audio(_))));
+                }
+            }
+        }
+        json!({
+            "requestedTracks": self.tracks.len(),
+            "desiredTracks": desired,
+            "attachedTracks": attached
+        })
+    }
+
     async fn stats(&mut self, mut device_health: Value) -> Reply {
         let sampled = Instant::now();
         let stats = timeout(Duration::from_millis(750), self.room.get_stats())
@@ -309,8 +329,12 @@ impl Session {
             device_health["lastRenderPullAgeMs"] =
                 (age + sampled.elapsed().as_millis() as u64).into();
         }
-        if let (Value::Object(fields), Value::Object(health)) = (&mut sample, device_health) {
+        let counts = self.track_counts();
+        if let (Value::Object(fields), Value::Object(health), Value::Object(counts)) =
+            (&mut sample, device_health, counts)
+        {
             fields.extend(health);
+            fields.extend(counts);
         }
         Ok(sample)
     }

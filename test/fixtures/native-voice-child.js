@@ -51,7 +51,8 @@ const onFrame = ({ id, kind, payload }) => {
       captureSessions: 0,
       renderSessions: device.muted ? 0 : 1,
       ...(mode === 'render-health' && {
-        renderGeneration: 2, renderPulls: 17, lastRenderPullAgeMs: 180, packetsReceived: 90
+        renderGeneration: 2, renderPulls: 17, lastRenderPullAgeMs: 180, packetsReceived: 90,
+        playoutRunning: false, receiveStreams: 0, requestedTracks: 2, desiredTracks: 1, attachedTracks: 0
       })
     });
   };

@@ -153,12 +153,28 @@ callback. The callback uses a monotonic clock and belongs only to its
 installed render transport. A null
 age means no such observation. The record omits call and device IDs.
 
+The same record carries, from the last stats sample, `playoutRunning` (WebRTC has
+playout started) and `receiveStreams` (audio `inbound-rtp` rows in WebRTC's
+current report), then the SDK's view: `requestedTracks` (track SIDs the renderer
+asked for), `desiredTracks` and `attachedTracks` (how many of those it wants and
+holds a track for). An older helper leaves all five null. The sample can be a
+second old, and the two views change at different moments:
+
+- A receive stream has no `inbound-rtp` row until it has received media, so a
+  publisher that was muted before the subscription reads as `receiveStreams` 0,
+  `attachedTracks` 1, with playout running. The row stays through a later mute.
+- After an unsubscribe the SDK counts drop at once, while the row and playout
+  remain until renegotiation removes the stream (under a second on a local SFU).
+- `playoutRunning` false with a stale `sinceRenderPullMs` means WebRTC itself
+  stopped playout. True with a stale `sinceRenderPullMs` means pulls stopped
+  while WebRTC still wanted playout.
+
 | Event | Payload |
 | --- | --- |
 | `media-ready` | The room is connected and the receive path is configured. This may precede the first media packet. |
 | `transport` | `{state}` with `connected`, `reconnecting` or `disconnected` |
 | `device` | `{outputDevice,effectiveOutputDevice,defaultOutputDevice,fallback,muted,captureEnabled,captureInitialized,outputs:[{id,name,isDefault}]}` |
-| `stats` | Inbound audio jitter-buffer delay (seconds), emitted count, concealed and silent-concealed samples, concealment events, total received samples, packets lost, selected ICE RTT (seconds), and active capture/render process sessions |
+| `stats` | Inbound audio jitter-buffer delay (seconds), emitted count, concealed and silent-concealed samples, concealment events, total received samples, packets lost, selected ICE RTT (seconds), active capture/render process sessions, and the playout flag and track counts described above |
 | `fault` | `{code}`, followed by exit |
 
 The helper performs endpoint enumeration, session counts and ADM operations

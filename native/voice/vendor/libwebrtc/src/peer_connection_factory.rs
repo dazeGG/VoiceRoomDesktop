@@ -276,6 +276,7 @@ pub mod native {
         // delivered via FFI callbacks. When enabled, plays through platform speakers.
         fn set_adm_playout_enabled(&self, enabled: bool);
         fn receive_output_pulls(&self, last_pull_age_ms: &mut i64) -> u64;
+        fn playout_started(&self) -> bool;
         fn set_owner_processing(&self, gain: f32, threshold: f32, mode: i32);
         fn owner_input_healthy(&self) -> bool;
         fn set_owner_input(&self, enabled: bool, guid: &str) -> bool;
@@ -412,6 +413,10 @@ pub mod native {
 
         fn receive_output_pulls(&self, last_pull_age_ms: &mut i64) -> u64 {
             self.handle.receive_output_pulls(last_pull_age_ms)
+        }
+
+        fn playout_started(&self) -> bool {
+            self.handle.playout_started()
         }
         fn set_owner_processing(&self, gain: f32, threshold: f32, mode: i32) {
             self.handle.set_owner_processing(gain, threshold, mode)

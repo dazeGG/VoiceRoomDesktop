@@ -386,7 +386,9 @@ impl Output {
                 .pc_factory()
                 .receive_output_pulls(&mut last_pull_age_ms)
         });
+        let playout_started = LkRuntime::instance().pc_factory().playout_started();
         json!({
+            "playoutRunning": playout_started,
             "captureSessions": capture_sessions,
             "renderSessions": render_sessions,
             "renderGeneration": self.progress.generation,

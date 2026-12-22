@@ -339,6 +339,10 @@ impl PeerConnectionFactory {
         self.sys_handle.audio_device().receive_output_pulls(last_pull_age_ms)
     }
 
+    pub fn playout_started(&self) -> bool {
+        self.sys_handle.audio_device().playout_started()
+    }
+
     pub fn set_owner_processing(&self, gain: f32, threshold: f32, mode: i32) {
         self.sys_handle.audio_device().set_owner_processing(gain, threshold, mode)
     }

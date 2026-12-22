@@ -7,7 +7,7 @@ const ICON_SIZES = Object.freeze({
   xs: 12
 });
 
-const PICKER_ICON_NAMES = Object.freeze(['AppWindow', 'Check', 'Monitor', 'Play', 'Settings', 'Type', 'X']);
+const PICKER_ICON_NAMES = Object.freeze(['AppWindow', 'Monitor', 'Play', 'Volume2', 'X']);
 
 function getPickerIcons(lucide) {
   if (!lucide || typeof lucide.createIcons !== 'function' || !lucide.icons) return null;

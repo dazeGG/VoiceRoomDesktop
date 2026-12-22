@@ -22,9 +22,11 @@ const {
   getDesktopCaptureSourceForSelection,
   getDesktopCaptureSources,
   getStreamAudioWindow,
+  isDesktopCaptureWindowSourceGone,
   isNativeOnlyScreenCaptureEligible,
   openDesktopCapturePickerWindow,
   peekPendingDesktopCaptureSource,
+  refreshDesktopCapturePickerSources,
   resolveDesktopCapturePickerSession,
   serializeDesktopSource,
   setPendingDesktopCaptureSource,
@@ -73,7 +75,8 @@ function configureDesktopCaptureIpc() {
       throw new Error(t('noSources'));
     }
 
-    const selection = await openDesktopCapturePickerWindow(parentWindow, sources, options);
+    // frameKey comes last: the page must not choose which snapshot the picker refreshes.
+    const selection = await openDesktopCapturePickerWindow(parentWindow, sources, { ...options, frameKey });
     if (selection.cancelled) {
       return {
         cancelled: true,
@@ -81,11 +84,7 @@ function configureDesktopCaptureIpc() {
       };
     }
 
-    const source = sources.find((item) => item.id === selection.sourceId);
-    if (!source) {
-      throw new Error('Desktop capture source is no longer available.');
-    }
-
+    const { source } = selection;
     const audioOptions = {
       allowEchoFallback: false,
       enabled: selection.streamAudioEnabled,
@@ -288,22 +287,37 @@ function configureDesktopCaptureIpc() {
   });
 }
 
+function serializePickerState(session) {
+  return {
+    // Only the Windows audio helper can capture a single app.
+    appAudioSupported: process.platform === 'win32',
+    defaultFpsId: session.defaultFpsId,
+    defaultQualityId: session.defaultQualityId,
+    defaultStreamAudioEnabled: session.defaultStreamAudioEnabled,
+    sources: session.sources.map(serializeDesktopSource)
+  };
+}
+
 function configureScreenPickerIpc() {
   ipcMain.handle('screen-picker:get-state', (event) => {
-    const session = getDesktopCapturePickerSessionForEvent(event);
-    return {
-      // Only the Windows audio helper can capture a single app.
-      appAudioSupported: process.platform === 'win32',
-      defaultFpsId: session.defaultFpsId,
-      defaultQualityId: session.defaultQualityId,
-      defaultStreamAudioEnabled: session.defaultStreamAudioEnabled,
-      sources: session.sources.map(serializeDesktopSource)
-    };
+    return serializePickerState(getDesktopCapturePickerSessionForEvent(event));
   });
 
-  ipcMain.handle('screen-picker:select', (event, selection = {}) => {
+  ipcMain.handle('screen-picker:refresh', async (event) => {
     const session = getDesktopCapturePickerSessionForEvent(event);
-    resolveDesktopCapturePickerSession(session, normalizeDesktopCapturePickerSelection(selection));
+    await refreshDesktopCapturePickerSources(session);
+    return serializePickerState(session);
+  });
+
+  ipcMain.handle('screen-picker:select', async (event, selection = {}) => {
+    const session = getDesktopCapturePickerSessionForEvent(event);
+    const normalized = normalizeDesktopCapturePickerSelection(selection);
+    // The window may have been closed while the picker was open. Say so and keep
+    // the picker open instead of failing the share.
+    if (await isDesktopCaptureWindowSourceGone(normalized.sourceId)) {
+      return { ok: false, reason: 'source-gone' };
+    }
+    resolveDesktopCapturePickerSession(session, normalized);
     return { ok: true };
   });
 

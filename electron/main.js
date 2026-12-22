@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, session, shell, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, globalShortcut, ipcMain, session, shell, nativeImage, Notification, powerMonitor, powerSaveBlocker } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -16,7 +16,7 @@ const { createDeepLinkController, findDeepLinkArgument, resolveProtocolScheme } 
 const { createDiagnosticsController } = require('./diagnostics');
 const { getNativeAudioCapabilities, getNativeAudioState } = require('./native/audio');
 const { findNativeHotkeyHelper } = require('./native/hotkeys');
-const { createCallSurfaces, createWindowsTaskbarThemeReader } = require('./window/call-surfaces');
+const { createCallSurfaces } = require('./window/call-surfaces');
 const { createBackgroundThrottlingController } = require('./window/background-throttling');
 const { createSystemEventsController } = require('./system-events');
 const { createUpdateBridge } = require('./update-bridge');
@@ -179,8 +179,7 @@ const privateMedia = enablePrivateVoice &&
           if (!sources.length) return undefined;
           const picked = await openDesktopCapturePickerWindow(window, sources, {streamAudioEnabled: audio});
           if (picked.cancelled || window.isDestroyed()) return undefined;
-          const video = sources.find(item => item.id === picked.sourceId);
-          if (!video) return undefined;
+          const video = picked.source;
           if (audio && picked.streamAudioEnabled && picked.appAudioOnly) return { unsupported: true };
           return { video, audio: audio && picked.streamAudioEnabled };
         }
@@ -374,11 +373,7 @@ const callSurfaces = createCallSurfaces({
   dispatch: (action) => callControls.dispatch(action),
   log,
   nativeImage,
-  nativeTheme,
   platform: process.platform,
-  ...(process.platform === 'win32'
-    ? { taskbarTheme: createWindowsTaskbarThemeReader({ execFile: require('node:child_process').execFile, log }) }
-    : {}),
   windowLifecycle
 });
 callControls.onStateChange((state) => callSurfaces.apply(state));

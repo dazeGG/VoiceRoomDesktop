@@ -402,7 +402,7 @@ test('main process installs IPC services once when macOS recreates its window', 
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.equal(launchCalls, 1);
-    assert.equal(handleCalls, 38);
+    assert.equal(handleCalls, 39);
     assert.deepEqual([...handledChannels].sort(), [
       'desktop-app-icon:get',
       'desktop-app-icon:set-theme',

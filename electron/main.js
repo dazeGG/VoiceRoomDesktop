@@ -35,6 +35,7 @@ const {
 } = require('./window/bootstrap');
 const { retryConnectionNow } = require('./window/connection-recovery');
 const log = require('./logger');
+const { setThemeSource } = require('./local-page');
 const { WINDOW_BACKGROUND, buildDesktopLayoutCss } = require('./shell-theme');
 const {
   configureDesktopCaptureIpc,
@@ -314,9 +315,13 @@ const appIcon = createAppIconController({
   getMainWindow: () => windowLifecycle.getMainWindow(),
   log,
   nativeImage,
-  refreshTray: () => windowLifecycle.refreshTrayIcon(),
+  refreshTray: () => {
+    windowLifecycle.refreshTrayIcon();
+    overlay.refreshTheme();
+  },
   settingsStore: desktopSettings
 });
+setThemeSource(() => appIcon.getTheme());
 let backgroundUpdates = null;
 let launchInProgress = null;
 // Replaced by the guarded launcher once the single-instance lock is held.
@@ -473,6 +478,14 @@ function configureWindowIpc() {
 
     if (fromConnectionScreen) return retryConnectionNow(window).then(() => ({ ok: true }));
     return loadMainApplication(window, APP_URL, { dialog, log }).then(() => ({ ok: true }));
+  });
+
+  ipcMain.handle('window:open-logs', async (event) => {
+    if (!(event.senderFrame?.url || '').includes('renderer-recovery.html')) {
+      throw new Error('Logs are only available from the recovery screen.');
+    }
+    await diagnostics.openLogsFolder();
+    return { ok: true };
   });
 }
 

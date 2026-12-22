@@ -30,12 +30,12 @@ test('native renderer translates explicit labels and ignores a stale initial res
   } };
   vm.runInNewContext(fs.readFileSync('electron/ui/localization.js', 'utf8'), { document, window, URLSearchParams });
   assert.equal(document.documentElement.lang, 'fr');
-  assert.equal(label.textContent, 'Choisissez ce que vous souhaitez partager');
+  assert.equal(label.textContent, 'Que partager');
   assert.equal(aria['aria-label'], 'Fermer');
   push('en');
   resolveInitial('ru');
   await Promise.resolve();
-  assert.equal(label.textContent, 'Choose what to share');
+  assert.equal(label.textContent, 'What to share');
   assert.equal(document.documentElement.lang, 'en');
   push('de');
   assert.equal(document.documentElement.lang, 'en');
@@ -56,25 +56,25 @@ test('a rejected initial locale read preserves usable query copy and later pushe
     }
   });
 
-  assert.equal(label.textContent, 'Choisissez ce que vous souhaitez partager');
+  assert.equal(label.textContent, 'Que partager');
   rejectInitial(new Error('Initial IPC read failed'));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(document.documentElement.lang, 'fr');
-  assert.equal(label.textContent, 'Choisissez ce que vous souhaitez partager');
+  assert.equal(label.textContent, 'Que partager');
   assert.equal(window.voiceRoomI18n.t('close'), 'Fermer');
   assert.deepEqual(unhandled, []);
 
   push('en');
   assert.equal(document.documentElement.lang, 'en');
-  assert.equal(label.textContent, 'Choose what to share');
+  assert.equal(label.textContent, 'What to share');
   assert.equal(window.voiceRoomI18n.t('close'), 'Close');
 });
 
 for (const [search, locale, title] of [
-  ['', 'ru', 'Выберите, что показать'],
-  ['?locale=de', 'ru', 'Выберите, что показать'],
-  ['?locale=fr', 'fr', 'Choisissez ce que vous souhaitez partager'],
-  ['?locale=en', 'en', 'Choose what to share']
+  ['', 'ru', 'Что показать'],
+  ['?locale=de', 'ru', 'Что показать'],
+  ['?locale=fr', 'fr', 'Que partager'],
+  ['?locale=en', 'en', 'What to share']
 ]) {
   test(`legacy renderer without a locale bridge bootstraps ${search || 'without a query'}`, () => {
     const { label, document, window } = initializeRenderer({ search });

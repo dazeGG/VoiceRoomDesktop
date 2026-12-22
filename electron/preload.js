@@ -365,6 +365,7 @@ contextBridge.exposeInMainWorld('voiceRoomWindow', {
 });
 
 contextBridge.exposeInMainWorld('voiceRoomRecovery', {
+  openLogs: () => ipcRenderer.invoke('window:open-logs'),
   reload: () => ipcRenderer.invoke('window:reload-main')
 });
 

@@ -294,7 +294,7 @@ describe('deep link controller', () => {
       await flush();
 
       assert.equal(harness.dialogs.length, 1);
-      assert.deepEqual(harness.dialogs[0].buttons, ['Перейти', 'Отмена']);
+      assert.deepEqual(harness.dialogs[0].buttons, ['Выйти и открыть', 'Остаться']);
       assert.deepEqual(window.loaded, expected);
     }
   });

@@ -834,6 +834,8 @@ async fn run(
                         }
                         continue;
                     }
+                    // Counted here, ahead of the queue, and uncounted when served.
+                    owner_capture::command_queued(&frame, &input_epoch);
                     let secret = if mode == Mode::Private && frame.kind == "private-key" {
                         match private_call::Secret::read(&mut input) {
                             Ok(key) => Some(key),
@@ -874,6 +876,7 @@ async fn run(
                     }
                 };
                 let shutdown = frame.kind == "shutdown" && empty(&frame.payload).is_ok();
+                owner_capture::command_dequeued(&frame, epoch);
                 if mode == Mode::Owner && frame.v == VERSION && frame.epoch == epoch && frame.id != 0 && mixed_video::command(&frame.kind) {
                     if mixed_video::raw_command(&frame.kind) && !raw_video {
                         emit(&output, epoch, frame.id, "error", json!({

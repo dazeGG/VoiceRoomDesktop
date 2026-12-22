@@ -189,6 +189,8 @@ test('native owner opens only the selected input after activation and stops its 
       window.publisher = peer.identity;
       void context.resume();
     });
+    window.unmutes = 0;
+    window.room.on(sdk.RoomEvent.TrackUnmuted, () => { window.unmutes++; });
     await window.room.connect(url, token);
   }, { url, token: jwt(room, 'listener01', false) });
 
@@ -224,6 +226,15 @@ test('native owner opens only the selected input after activation and stops its 
   t.diagnostic('Mute request to remote muted publication and cleared 4096-sample analyser: ' +
     Math.round(performance.now() - muteStart) + ' ms; post-ack observer upper bound ' +
     Math.round(performance.now() - muteAck) + ' ms (includes signaling and analysis window)');
+  // A release written behind a still unanswered press must not publish at all,
+  // not even for the moment before the helper reads it.
+  assert.deepEqual((await switchMic(false, null)).data, { enabled: false });
+  await page.waitForFunction(() => window.publication.isMuted);
+  const unmutes = await page.evaluate(() => window.unmutes);
+  const tap = await Promise.all([switchMic(true, null), switchMic(false, null)]);
+  assert.deepEqual(tap.map(reply => reply.data), [{ enabled: true }, { enabled: false }]);
+  await delay(1000);
+  assert.equal(await page.evaluate(() => window.unmutes), unmutes, 'an overtaken press never publishes');
   assert.deepEqual((await switchMic(true, null)).data, { enabled: true });
   await page.waitForFunction(() => !window.publication.isMuted && window.tone() > 0.55);
   const defaultInput = noise => {

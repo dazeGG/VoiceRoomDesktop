@@ -146,6 +146,8 @@ class AdmProxy::OwnerCaptureTransport : public ReceiveTransport {
         last_input_ms_(SteadyMilliseconds()) {}
 #if defined(VOICEROOM_RECEIVE_TEST)
   std::atomic<int> last_forwarded_delay_ms{-1};
+  // A virtual microphone that records but never delivers a callback.
+  bool dead_virtual_input = false;
 #endif
   bool Healthy() const {
     return SteadyMilliseconds() - last_input_ms_.load(std::memory_order_relaxed) < 3000;
@@ -161,6 +163,9 @@ class AdmProxy::OwnerCaptureTransport : public ReceiveTransport {
       const void* data, size_t frames, size_t width, size_t channels,
       uint32_t rate, uint32_t delay, int32_t drift, uint32_t level, bool key,
       uint32_t& new_level, std::optional<int64_t> capture_time_ns) override {
+#if defined(VOICEROOM_RECEIVE_TEST)
+    if (dead_virtual_input) return 0;
+#endif
     const uint64_t receipt = render_delay_receipt_.load(std::memory_order_acquire);
     const int64_t now_ms = SteadyMilliseconds();
     const auto age_ms = now_ms - static_cast<int64_t>(receipt >> kRenderDelayTimestampShift);
@@ -483,7 +488,8 @@ bool AdmProxy::SetOwnerInput(bool enabled, const std::string& guid) {
 #if defined(VOICEROOM_RECEIVE_TEST)
     if (std::getenv("VR_VOICE_TEST_VIRTUAL_OUTPUTS")) {
       // An isolated test must never open hardware, even for an unknown GUID.
-      if (guid != "test-input:tone" && guid != "test-input:noise" && guid != "test-input:echo") return false;
+      if (guid != "test-input:tone" && guid != "test-input:noise" && guid != "test-input:echo" &&
+          guid != "test-input:dead") return false;
       use_fixture = true;
       auto fixture = webrtc::make_ref_counted<SyntheticAudioDevice>(env_);
       if (guid == "test-input:noise") fixture->UseTestNoise();
@@ -514,6 +520,9 @@ bool AdmProxy::SetOwnerInput(bool enabled, const std::string& guid) {
     owner_processing->input_generation.fetch_add(1, std::memory_order_release);
     auto capture = std::make_unique<OwnerCaptureTransport>(
         audio_transport_, owner_render_delay_receipt_);
+#if defined(VOICEROOM_RECEIVE_TEST)
+    capture->dead_virtual_input = use_fixture && guid == "test-input:dead";
+#endif
     if (!selected || candidate->RegisterAudioCallback(capture.get()) != 0 ||
         candidate->InitRecording() != 0 || candidate->StartRecording() != 0 ||
         !candidate->Recording()) {

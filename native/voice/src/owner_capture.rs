@@ -27,6 +27,10 @@ pub struct MicIntent {
     input_device: Option<String>,
 }
 
+// Polls in a row, one a second, that may fail to list microphones while the
+// open one keeps delivering. The fifth closes it.
+const INPUT_SCAN_FAILURES: u8 = 5;
+
 // Closes already read from the parent and still waiting behind earlier commands.
 static QUEUED_CLOSES: AtomicUsize = AtomicUsize::new(0);
 
@@ -107,6 +111,7 @@ pub struct Owner {
     // Outer None means physically closed; inner None selects communications default.
     active_input: Option<Option<String>>,
     effective_input: Option<String>,
+    failed_input_scans: u8,
 }
 
 fn compact_hex(value: &str) -> bool {
@@ -177,6 +182,7 @@ impl Owner {
             track: None,
             active_input: None,
             effective_input: None,
+            failed_input_scans: 0,
         }
     }
 
@@ -236,6 +242,7 @@ impl Owner {
             track.mute();
         }
         self.effective_input = None;
+        self.failed_input_scans = 0;
         if self.active_input.take().is_some() {
             device.call(|_| {
                 LkRuntime::instance()
@@ -306,24 +313,39 @@ impl Owner {
         };
         let current = self.effective_input.clone();
         let checked = device.call(move |_| {
-            let id = crate::audio::input_endpoint(requested.as_deref())?;
+            let Ok(found) = crate::audio::find_input(requested.as_deref()) else {
+                // Nothing is known about the device, so never reopen or move:
+                // only a capture that still delivers may wait for the next poll.
+                return input_healthy().then_some(None).ok_or("input-unavailable");
+            };
+            let id = found.ok_or("input-unavailable")?;
             if current.as_ref() == Some(&id) {
-                input_healthy().then_some(id).ok_or("input-unavailable")
+                input_healthy()
+                    .then_some(Some(id))
+                    .ok_or("input-unavailable")
             } else {
                 // A communications-default change closes the previous microphone
                 // before recording from the new endpoint on the same publication.
                 LkRuntime::instance()
                     .pc_factory()
                     .set_owner_input(true, &id)
-                    .then_some(id)
+                    .then_some(Some(id))
                     .ok_or("input-unavailable")
             }
         });
-        match checked {
-            Ok(id) => {
-                self.effective_input = Some(id);
-                Ok(())
+        let checked = checked.and_then(|id| {
+            if id.is_some() {
+                self.failed_input_scans = 0;
+                self.effective_input = id;
+                return Ok(());
             }
+            self.failed_input_scans += 1;
+            (self.failed_input_scans < INPUT_SCAN_FAILURES)
+                .then_some(())
+                .ok_or("input-unavailable")
+        });
+        match checked {
+            Ok(()) => Ok(()),
             Err(code) => {
                 self.silence(device)?;
                 Err(code)

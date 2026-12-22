@@ -123,6 +123,20 @@ per frame to the available PCM headroom before the stock mixer combines
 streams. Gain zero keeps playout and receive counters running. Deafen
 closes platform playout and the SDK's synthetic playout keeps receiving.
 
+A poll that cannot list output endpoints is not an unplug. The helper keeps
+the open endpoint and the last list it read, routes deafen and device changes
+from that list, and tries again a second later. A dead output is still caught
+by the render-progress check below. A list that is read without the endpoint
+is an unplug and takes effect at once.
+
+The open microphone is polled the same way. While its list cannot be read, the
+helper keeps recording from the same endpoint without reopening it, only as
+long as the capture device reports recording and has delivered a buffer within
+three seconds. The fifth failed poll in a row, or capture that stops
+delivering, closes it and emits `input-unavailable`. A list without the chosen
+microphone, or without a default one when the default is followed, closes it
+at once.
+
 The helper qualifies a replacement endpoint while the current output
 continues rendering. It retries a still-listed failed selection at most
 every five seconds while a fallback is healthy. If no usable route remains,

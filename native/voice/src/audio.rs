@@ -88,7 +88,13 @@ pub fn list_inputs() -> Result<Value, &'static str> {
 }
 
 pub fn input_endpoint(selected: Option<&str>) -> Result<String, &'static str> {
-    endpoints(true)
+    find_input(selected)?.ok_or("input-unavailable")
+}
+
+// `None` means the list was read and holds no such microphone; an error means
+// it could not be read.
+pub fn find_input(selected: Option<&str>) -> Result<Option<String>, &'static str> {
+    Ok(endpoints(true)
         .map_err(|_| "input-unavailable")?
         .into_iter()
         .find(|endpoint| {
@@ -96,8 +102,7 @@ pub fn input_endpoint(selected: Option<&str>) -> Result<String, &'static str> {
                 endpoint.id.eq_ignore_ascii_case(id)
             })
         })
-        .map(|endpoint| endpoint.id)
-        .ok_or("input-unavailable")
+        .map(|endpoint| endpoint.id))
 }
 
 pub fn active_sessions(capture: bool) -> Option<i32> {
@@ -349,7 +354,12 @@ impl Output {
         } else {
             self.progress.disarm();
         }
-        let outputs = endpoints(false).unwrap_or_default();
+        // A failed enumeration says nothing about any device. Route from the
+        // last list that was read and leave the open endpoint unprobed until
+        // the next poll; render progress still catches one that has died.
+        let scan = endpoints(false);
+        let scanned = scan.is_ok();
+        let outputs = scan.unwrap_or_else(|_| std::mem::take(&mut self.outputs));
         let listed = |id: &str| {
             outputs
                 .iter()
@@ -358,7 +368,7 @@ impl Output {
         let current = self
             .platform_id
             .as_deref()
-            .filter(|id| listed(id) && healthy(id, expect_render));
+            .filter(|id| !scanned || listed(id) && healthy(id, expect_render));
         let skip_explicit = (self.muted || current.is_some())
             && self.retry_explicit_after.is_some_and(|retry| now < retry);
         let selected = self.selected.as_deref();

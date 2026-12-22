@@ -85,7 +85,7 @@ function helperControl(t, dir, { echo = false, aecDisabled = false, renderDelay 
     });
   }
   const exit = once(child, 'exit');
-  return { waitFrame, command, exit, echoTiming, forwardedDelay };
+  return { waitFrame, command, exit, frames, echoTiming, forwardedDelay };
 }
 
 async function ownerLab(t, port, { browserPage = true, reportPublisher = false } = {}) {
@@ -422,6 +422,87 @@ test('native AEC uses the received peer as reference and preserves simultaneous 
 });
 
 if (livekit && webRepo && helper) {
+  test('a failed microphone scan is retried only while capture keeps running', { timeout: 90000 }, async t => {
+    const { dir, admin, room, url } = await ownerLab(t, 19374, { browserPage: false });
+    const inputs = path.join(dir, 'inputs.json');
+    function publishInputs(text) {
+      writeFileSync(path.join(dir, 'inputs.next'), text);
+      renameSync(path.join(dir, 'inputs.next'), inputs);
+    }
+    const catalog = (...ids) => publishInputs(JSON.stringify(ids.map((id, index) =>
+      ({ id: 'test-input:' + id, name: id, isDefault: index === 0 }))));
+    const failScans = () => publishInputs('unavailable');
+    const listAll = () => catalog('tone', 'dead');
+    async function open(peer, input) {
+      const control = helperControl(t, dir);
+      listAll();
+      const identity = peer + '#owner.' + randomUUID().replaceAll('-', '');
+      await control.waitFrame(f => f.kind === 'ready');
+      assert.ok((await control.command('owner-join', {
+        room, identity, generation: 'a'.repeat(32), url, token: jwt(room, identity, false), muted: true
+      })).data);
+      await admin.updateParticipant(room, identity, { permission: { canSubscribe: true,
+        canPublish: true, canPublishData: false, canPublishSources: [2] } });
+      assert.ok((await control.command('owner-arm', {})).data);
+      assert.deepEqual((await control.command('owner-mic', { enabled: true, inputDevice: input })).data,
+        { enabled: true });
+      return control;
+    }
+    const faults = control => control.frames.filter(f => f.kind === 'fault').map(f => f.payload.code);
+    async function faultAfter(control, action) {
+      assert.deepEqual(faults(control), []);
+      const started = performance.now();
+      action();
+      await control.waitFrame(f => f.kind === 'fault');
+      const elapsed = performance.now() - started;
+      assert.deepEqual(faults(control), ['input-unavailable']);
+      await control.exit;
+      return elapsed;
+    }
+
+    // Both a selected microphone and the followed default survive short scan
+    // failures. Two bursts add up to more than the bound, so it must restart.
+    for (const [peer, input] of [['speaker01', 'test-input:tone'], ['speaker02', null]]) {
+      const control = await open(peer, input);
+      for (let burst = 0; burst < 2; burst++) {
+        failScans();
+        await delay(3000);
+        listAll();
+        await delay(1500);
+      }
+      assert.deepEqual(faults(control), []);
+      const before = (await control.command('test-owner-tx', {})).data.packets;
+      await delay(800);
+      assert.ok((await control.command('test-owner-tx', {})).data.packets > before, 'capture stopped sending');
+
+      // A microphone closed by intent stays closed through a failed scan.
+      assert.deepEqual((await control.command('owner-mic', { enabled: false, inputDevice: input })).data,
+        { enabled: false });
+      failScans();
+      await delay(6500);
+      assert.deepEqual(faults(control), []);
+      listAll();
+      assert.deepEqual((await control.command('owner-mic', { enabled: true, inputDevice: input })).data,
+        { enabled: true });
+
+      const persistent = await faultAfter(control, failScans);
+      t.diagnostic('A persistent scan failure closed the microphone after ' + Math.round(persistent) + ' ms');
+      assert.ok(persistent > 3500 && persistent < 8000, 'the retry bound is about five polls: ' + persistent);
+    }
+
+    // A successful list without the microphone is a removal and is not retried.
+    const removed = await open('speaker03', 'test-input:tone');
+    const removal = await faultAfter(removed, () => catalog('dead'));
+    assert.ok(removal < 2500, 'a removed microphone closed after ' + removal);
+
+    // Capture that stopped delivering is not excused by the failing scan.
+    const dead = await open('speaker04', 'test-input:dead');
+    await delay(2000);
+    const stalled = await faultAfter(dead, failScans);
+    t.diagnostic('A dead microphone closed ' + Math.round(stalled) + ' ms after scans began to fail');
+    assert.ok(stalled < 3200, 'a dead microphone waited for the retry bound: ' + stalled);
+  });
+
   test('the browser mix keeps its device clock when the last remote microphone leaves', { timeout: 40000 }, async t => {
     const { dir, room, url } = await ownerLab(t, 19398, { browserPage: false });
     const sender = childProcess(t, path.join(path.dirname(helper), 'examples', 'smoke_sender.exe'), [url, '1000'],

@@ -60,10 +60,56 @@ async function checkSiteAvailability(appUrl, {
   }
 }
 
-function createUpdateErrorState({ canProceed = true } = {}) {
+function cleanVersion(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+// A missing number stays null: the window leaves that piece out instead of showing 0.
+function cleanBytes(value) {
+  return Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+}
+
+function createCheckingState({ currentVersion } = {}) {
+  return {
+    blocked: false,
+    currentVersion: cleanVersion(currentVersion),
+    message: t('checkingUpdate'),
+    phase: 'checking',
+    progress: null
+  };
+}
+
+function createDownloadingState({ currentVersion, nextVersion, percent = 0, transferred, total } = {}) {
+  // A size needs both numbers; one alone says nothing.
+  const known = cleanBytes(total) > 0 && cleanBytes(transferred) !== null;
+  return {
+    blocked: false,
+    currentVersion: cleanVersion(currentVersion),
+    message: t('downloadingUpdate'),
+    nextVersion: cleanVersion(nextVersion),
+    phase: 'downloading',
+    progress: Math.max(0, Math.min(100, Math.round(Number.isFinite(percent) ? percent : 0))),
+    total: known ? cleanBytes(total) : null,
+    transferred: known ? cleanBytes(transferred) : null
+  };
+}
+
+function createInstallingState({ currentVersion, nextVersion } = {}) {
+  return {
+    blocked: false,
+    currentVersion: cleanVersion(currentVersion),
+    message: t('installingUpdate'),
+    nextVersion: cleanVersion(nextVersion),
+    phase: 'installing',
+    progress: 100
+  };
+}
+
+function createUpdateErrorState({ canProceed = true, currentVersion } = {}) {
   return {
     blocked: false,
     canProceed,
+    currentVersion: cleanVersion(currentVersion),
     message: canProceed
       ? `${formatUpdateErrorMessage()} ${t('proceedWithoutUpdate')}`
       : `${formatUpdateErrorMessage()} ${t('checkingSite')}`,
@@ -72,10 +118,11 @@ function createUpdateErrorState({ canProceed = true } = {}) {
   };
 }
 
-function createSiteUnavailableState() {
+function createSiteUnavailableState({ currentVersion } = {}) {
   return {
     blocked: true,
     canProceed: false,
+    currentVersion: cleanVersion(currentVersion),
     message: formatSiteUnavailableMessage(),
     phase: 'site-unavailable',
     progress: null
@@ -84,6 +131,9 @@ function createSiteUnavailableState() {
 
 module.exports = {
   checkSiteAvailability,
+  createCheckingState,
+  createDownloadingState,
+  createInstallingState,
   createSiteUnavailableState,
   createUpdateErrorState,
   isSiteAvailabilityStatus

@@ -37,6 +37,12 @@ the stock mixer.
 [Receive channel](https://github.com/webrtc-sdk/webrtc/blob/a6e4448/audio/channel_receive.cc)
 [Frame combiner](https://github.com/webrtc-sdk/webrtc/blob/a6e4448/modules/audio_mixer/frame_combiner.cc)
 
+`AdmProxy::PlayoutStarted` exposes whether WebRTC has playout started, for
+the session-end diagnostics. Against the pinned SFU it was off when no receive
+stream had existed and once the last one was removed. On does not show that a
+stream still exists: the SDK drops an unsubscribed track before renegotiation
+removes the stream.
+
 The receive-only switch in `AdmProxy` prepares a new PlatformAudio device
 with a silent transport. An active switch waits for the new device clock
 before stopping the old one and forwarding the real transport. There is

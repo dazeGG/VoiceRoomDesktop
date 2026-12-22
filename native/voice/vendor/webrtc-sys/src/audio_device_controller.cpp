@@ -258,6 +258,10 @@ bool AudioDeviceController::adm_playout_enabled() const {
   return adm_proxy_->playout_enabled();
 }
 
+bool AudioDeviceController::playout_started() const {
+  return adm_proxy_->PlayoutStarted();
+}
+
 uint64_t AudioDeviceController::receive_output_pulls(int64_t& last_pull_age_ms) const {
   return adm_proxy_->ReceiveOutputPulls(last_pull_age_ms);
 }

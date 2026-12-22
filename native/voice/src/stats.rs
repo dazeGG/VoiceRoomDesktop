@@ -50,11 +50,20 @@ impl Counters {
 pub struct ReceiverStats {
     totals: Counters,
     last: [HashMap<String, Counters>; 2],
+    live: HashSet<String>,
 }
 
 impl ReceiverStats {
+    /// Whether the last report held an audio receive stream for this track.
+    pub fn receives(&self, track: &str) -> bool {
+        self.live.contains(track)
+    }
+
     pub fn sample(&mut self, reports: [&[RtcStats]; 2]) -> Value {
         let mut rtt: Option<f64> = None;
+        // Unlike the totals, this counts only what the current report holds.
+        let mut receive_streams = 0_u64;
+        self.live.clear();
         for (last, report) in self.last.iter_mut().zip(reports) {
             let selected: HashSet<_> = report
                 .iter()
@@ -68,6 +77,8 @@ impl ReceiverStats {
             for row in report {
                 match row {
                     RtcStats::InboundRtp(row) if row.stream.kind == "audio" => {
+                        receive_streams += 1;
+                        self.live.insert(row.inbound.track_identifier.clone());
                         let current = Counters {
                             jitter_buffer_delay: row.inbound.jitter_buffer_delay,
                             jitter_buffer_emitted_count: row.inbound.jitter_buffer_emitted_count,
@@ -95,6 +106,7 @@ impl ReceiverStats {
         }
         let mut result = json!(self.totals);
         result["rtt"] = json!(rtt);
+        result["receiveStreams"] = json!(receive_streams);
         result
     }
 }
@@ -129,6 +141,23 @@ mod tests {
             previous,
         );
         assert_eq!(totals.packets_received, 0);
+    }
+
+    #[test]
+    fn a_removed_stream_leaves_the_stream_count_and_stays_in_the_totals() {
+        let mut stats = ReceiverStats::default();
+        let both = [
+            inbound("first", "audio", 200, 0),
+            inbound("second", "audio", 100, 0),
+            inbound("screen", "video", 30, 0),
+        ];
+        assert_eq!(stats.sample([&both, &[]])["receiveStreams"], 2);
+        let one = stats.sample([&both[..1], &[]]);
+        assert_eq!(one["receiveStreams"], 1);
+        assert_eq!(one["totalSamplesReceived"], 300);
+        let none = stats.sample([&[], &[]]);
+        assert_eq!(none["receiveStreams"], 0);
+        assert_eq!(none["totalSamplesReceived"], 300);
     }
 
     #[test]

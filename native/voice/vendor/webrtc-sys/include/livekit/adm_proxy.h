@@ -149,6 +149,9 @@ class AdmProxy : public webrtc::AudioDeviceModule {
 
   // Prepare a receive-only endpoint before taking over the audio clock.
   uint64_t ReceiveOutputPulls(int64_t& last_pull_age_ms) const;
+  // Whether WebRTC has playout started. It stops it when no receive stream is
+  // left, unlike Playing(), which reports the device underneath.
+  bool PlayoutStarted() const;
   const std::shared_ptr<OwnerProcessingSettings> owner_processing =
       std::make_shared<OwnerProcessingSettings>();
   bool OwnerInputHealthy() const;

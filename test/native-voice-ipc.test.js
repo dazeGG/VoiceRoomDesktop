@@ -496,6 +496,10 @@ test('annotated stop records receive health once without media credentials or de
   assert.equal(summary.requestedOutput, 'default');
   assert.equal(summary.renderGeneration, 2);
   assert.equal(summary.renderPulls, 17);
+  assert.deepEqual(
+    [summary.playoutRunning, summary.receiveStreams, summary.requestedTracks, summary.desiredTracks,
+      summary.attachedTracks],
+    [false, 0, 2, 1, 0]);
   assert.ok(summary.sinceRenderPullMs >= 180);
   assert.equal(summary.muted, false);
   for (const key of ['elapsedMs', 'sinceStatsMs', 'sincePacketProgressMs', 'sinceMediaProgressMs']) {
@@ -506,6 +510,18 @@ test('annotated stop records receive health once without media credentials or de
   }
 });
 
+test('a lost subscription reaches the renderer and the log under its own code', async (t) => {
+  const entries = [];
+  const app = setup(t, { mode: 'lost-subscription', log: { info: (_message, summary) => entries.push(summary) } });
+  const stats = once(app.events, 'stats');
+  const fault = once(app.events, 'fault');
+  assert.deepEqual(await app.invoke('start', admission), { ok: true });
+  // The renderer holds its own watchdog while the helper is still recovering.
+  assert.equal((await stats)[0].recoveringTracks, 1);
+  assert.equal((await fault)[0].code, 'subscription-lost');
+  assert.equal(entries[0].reason, 'subscription-lost');
+});
+
 test('an unknown fallback reason still stops and cannot inject a string into the log', async (t) => {
   const entries = [];
   const app = setup(t, { log: { info: (_message, summary) => entries.push(summary) } });
@@ -514,6 +530,18 @@ test('an unknown fallback reason still stops and cannot inject a string into the
   assert.equal(app.children[0].exitCode, 0);
   assert.equal(entries[0].reason, 'renderer-stop');
   assert.equal(JSON.stringify(entries).includes(admission.token), false);
+});
+
+test('a helper without playout diagnostics stays readable and logs them as unknown', async (t) => {
+  const entries = [];
+  const app = setup(t, { log: { info: (_message, summary) => entries.push(summary) } });
+  const stats = once(app.events, 'stats');
+  assert.deepEqual(await app.invoke('start', admission), { ok: true });
+  await stats;
+  await app.invoke('stop', { callId: admission.callId, reason: 'capture_failed' });
+  assert.equal(entries[0].reason, 'capture_failed');
+  assert.deepEqual(
+    [entries[0].playoutRunning, entries[0].receiveStreams, entries[0].requestedTracks], [null, null, null]);
 });
 
 test('listing outputs lazily starts a helper in a no-join state and the call reuses it', { timeout: 5000 }, async (t) => {

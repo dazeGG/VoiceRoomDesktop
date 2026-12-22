@@ -10,11 +10,13 @@ const { pipeline } = require('node:stream/promises');
 const { createWriteStream } = require('node:fs');
 
 const revision = '904a876dce1f9ab8860c0a5000ed151f9f6eef58';
+const modelDigest = '4ac81c5c0884ec4bd5907026aaae16209b7b76cd9d7f71af582094a2f98f4b43';
 const files = [
   ['source.tar.gz', '975488a6b6ed404b176f9e7a72b418470e50b1e7596f875eb7799f5b785e3ebf',
     'https://codeload.github.com/xiph/rnnoise/tar.gz/' + revision],
-  ['model.tar.gz', '4ac81c5c0884ec4bd5907026aaae16209b7b76cd9d7f71af582094a2f98f4b43',
-    'https://media.xiph.org/rnnoise/models/rnnoise_data-0b50c45.tar.gz']
+  ['model.tar.gz', modelDigest,
+    'https://media.xiph.org/rnnoise/models/rnnoise_data-0b50c45.tar.gz',
+    'https://tarballs.nixos.org/sha256/' + modelDigest]
 ];
 
 async function digestSource(root) {
@@ -38,6 +40,22 @@ async function digestSource(root) {
 
 const sourceDigest = 'a4348a66f7fd00818352fc5cdd951efb5dca63ce6ccadcdb07c3c0f409bc66c2';
 
+async function downloadArchive(archive, urls, request = fetch) {
+  const failures = [];
+  for (const url of urls) {
+    try {
+      const response = await request(url, { signal: AbortSignal.timeout(120000) });
+      if (!response.ok || !response.body) throw new Error('HTTP ' + response.status);
+      // A mirror starts from byte zero even if the previous stream broke mid-transfer.
+      await pipeline(Readable.fromWeb(response.body), createWriteStream(archive));
+      return;
+    } catch (error) {
+      failures.push(new URL(url).hostname + ': ' + (error.cause?.code || error.message));
+    }
+  }
+  throw new Error('Failed to download RNNoise ' + path.basename(archive) + ' (' + failures.join(', ') + ')');
+}
+
 async function prepareRnnoise(crate) {
   const cache = path.join(crate, '.webrtc', 'rnnoise-v0.2');
   const source = path.join(cache, 'source');
@@ -48,15 +66,13 @@ async function prepareRnnoise(crate) {
     const tar = path.join(process.env.SystemRoot, 'System32', 'tar.exe');
     const fresh = path.join(stage, 'source');
     await fs.mkdir(fresh);
-    for (const [name, expected, url] of files) {
+    for (const [name, expected, ...urls] of files) {
       const archive = path.join(stage, name);
       try {
         await fs.copyFile(path.join(cache, name), archive);
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
-        const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
-        if (!response.ok || !response.body) throw new Error('Failed to download RNNoise ' + name);
-        await pipeline(Readable.fromWeb(response.body), createWriteStream(archive));
+        await downloadArchive(archive, urls);
       }
       const hash = createHash('sha256').update(await fs.readFile(archive)).digest('hex');
       if (hash !== expected) throw new Error('RNNoise archive digest mismatch for ' + name);
@@ -80,4 +96,4 @@ async function prepareRnnoise(crate) {
   } finally { await fs.rm(stage, { recursive: true, force: true }); }
 }
 
-module.exports = { prepareRnnoise, digestSource };
+module.exports = { prepareRnnoise, digestSource, downloadArchive };

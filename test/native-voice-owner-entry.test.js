@@ -10,6 +10,7 @@ const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { voiceFixtureOptions } = require('./fixtures/voice-fixture-options');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createNativeVoiceIpc } = require('../electron/native/voice-ipc');
 const { VoiceSession } = require('../electron/native/voice');
@@ -72,7 +73,7 @@ test(
       format: 'iife',
       platform: 'browser',
       write: false,
-      define: { 'process.env.NODE_ENV': '"production"' },
+      ...voiceFixtureOptions(web),
     });
     const dir = mkdtempSync(path.join(tmpdir(), 'vr-owner-entry-'));
     let stopHelper;

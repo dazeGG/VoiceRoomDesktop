@@ -10,6 +10,7 @@ const { createInterface } = require('node:readline');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { voiceFixtureOptions } = require('./fixtures/voice-fixture-options');
 const { setTimeout: delay } = require('node:timers/promises');
 const { childProcess, jwt, startLiveKit, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
@@ -471,7 +472,7 @@ test('regular mixed owner cancels the native remote mic, browser remote screen a
   const app = await fromWeb('esbuild').build({
     stdin: { contents: readFileSync(path.join(__dirname, 'fixtures/native-voice-mixed-echo.mjs'), 'utf8'), resolveDir: webRepo },
     bundle: true, format: 'iife', platform: 'browser', write: false,
-    define: { 'process.env.NODE_ENV': '"production"' }
+    ...voiceFixtureOptions(webRepo)
   });
   const { dir, admin, room, url, page, site } = await ownerLab(t, 19607);
   await page.addScriptTag({ content: app.outputFiles[0].text });
@@ -558,7 +559,7 @@ test('regular mixed owner cancels the native remote mic, browser remote screen a
     }
     t.diagnostic('Cue observer energy ' + (aecDisabled ? 'bypass' : 'AEC') +
       ' with cue ' + sums.cue + ', with only remote screen, remote mic and near-end voice ' + cueFloor);
-    if (aecDisabled) assert.ok(sums.cue > cueFloor * 8, '760 Hz band distinguishes the local cue');
+    if (aecDisabled) assert.ok(sums.cue > cueFloor * 8, 'Join cue band distinguishes the local cue');
     assert.ok((await control.command('owner-mic', { enabled: false, inputDevice: null })).data);
     assert.deepEqual(await page.evaluate(() => window.mixedEcho.stop()), { fault: false, screenMuted: true });
     current = null;

@@ -7,10 +7,10 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
-const revision = 'webrtc-a545de4';
+const revision = 'webrtc-a6e4448';
 const variant = 'win-x64-release';
-// GitHub release asset 667477709 for the revision selected by Cargo.lock.
-const digest = '862403fcb248c7d8803487e4c22b8821c6130e89100cb9c69be95ef45ff46146';
+// GitHub release asset 820776298 for the revision selected by Cargo.lock.
+const digest = '464c2aff2ff84f78e08c205a21cff82ef093a2532cf0bd800bb34347a0f0360c';
 const url = `https://github.com/livekit/rust-sdks/releases/download/${revision}/webrtc-${variant}.zip`;
 
 async function verifyArchive(archive, expected) {

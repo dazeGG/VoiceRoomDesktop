@@ -11,6 +11,7 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
+const { voiceFixtureOptions } = require('./fixtures/voice-fixture-options');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createNativeVoiceIpc } = require('../electron/native/voice-ipc');
 const { VoiceSession } = require('../electron/native/voice');
@@ -28,7 +29,7 @@ test('an output outage restores an active Chromium microphone playback element w
   const app = await request('esbuild').build({
     stdin: { contents: readFileSync(path.join(__dirname, 'fixtures/native-voice-browser-receive.mjs'), 'utf8'),
       resolveDir: webRepo }, bundle: true, write: false, platform: 'browser', format: 'iife',
-    define: { 'process.env.NODE_ENV': '"production"' }
+    ...voiceFixtureOptions(webRepo)
   });
   const gateWorklet = readFileSync(path.join(webRepo, 'packages/call/assets/audio-gate.worklet.js'));
   const site = createServer((req, res) => {

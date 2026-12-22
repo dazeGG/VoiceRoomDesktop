@@ -1,6 +1,6 @@
 'use strict';
 
-const { getLocale } = require('./localization');
+const { getTheme: getAppTheme, localPageQuery } = require('./local-page');
 
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -17,6 +17,7 @@ const {
   OVERLAY_MARGIN_PX,
   boundsOverlap,
   isOverlayHtmlUrl,
+  mergeOverlaySettings,
   resolveOverlayBounds,
   sanitizeOverlaySettings,
   sanitizeOverlaySnapshot,
@@ -44,7 +45,9 @@ const MIN_OVERLAY_HEIGHT = 40;
 const PREVIEW_PARTICIPANTS = sanitizeOverlaySnapshot({
   participants: [
     { id: 'preview-self', name: '', self: true, speaking: true },
-    { id: 'preview-friend', name: '', speaking: false }
+    { id: 'preview-friend', name: '', micMuted: true, speaking: false, watching: true },
+    { id: 'preview-streamer', name: '', speaking: false, streaming: true },
+    { id: 'preview-deaf', micMuted: true, name: '', outputMuted: true, speaking: false }
   ]
 }).participants;
 
@@ -60,6 +63,7 @@ function createOverlayController({
   processPid = process.pid,
   appUrl = '',
   createForegroundWatcher: createWatcher = createForegroundWatcher,
+  getTheme = getAppTheme,
   onGameModeChange = () => {},
   timers = { setTimeout, clearTimeout },
   hiddenGraceMs = OVERLAY_HIDDEN_GRACE_MS
@@ -68,6 +72,8 @@ function createOverlayController({
   let overlayWindow = null;
   let rendererReady = false;
   let rendererSized = false;
+  // Hidden because nobody is shown (not because the HUD is off), so the window stays alive.
+  let hiddenForEmpty = false;
   let showRequested = false;
   let hiddenTimer = null;
   let mainWindow = null;
@@ -107,7 +113,12 @@ function createOverlayController({
   }
 
   function getSettings() {
-    return { ...settings, allowedExecutables: [...settings.allowedExecutables] };
+    // Older web apps only know showNames.
+    return {
+      ...settings,
+      allowedExecutables: [...settings.allowedExecutables],
+      showNames: settings.nameMode !== 'never'
+    };
   }
 
   function classify(payload) {
@@ -197,17 +208,25 @@ function createOverlayController({
     }
   }
 
+  function visibleParticipants() {
+    const all = previewing && snapshot.participants.length === 0
+      ? PREVIEW_PARTICIPANTS
+      : snapshot.participants;
+    return settings.participants === 'speaking' ? all.filter((participant) => participant.speaking) : all;
+  }
+
   function viewState() {
     return {
-      participants: previewing && snapshot.participants.length === 0
-        ? PREVIEW_PARTICIPANTS
-        : snapshot.participants,
+      participants: visibleParticipants(),
       previewing,
       settings: {
         anchor: settings.anchor,
         avatarSize: settings.avatarSize,
-        showNames: settings.showNames !== false
-      }
+        nameBackground: settings.nameBackground,
+        nameMode: settings.nameMode,
+        showViewers: settings.showViewers
+      },
+      theme: getTheme()
     };
   }
 
@@ -284,7 +303,7 @@ function createOverlayController({
     });
 
     window.on?.('hide', () => {
-      if (overlayWindow !== window) return;
+      if (overlayWindow !== window || hiddenForEmpty) return;
       showRequested = false;
       scheduleHiddenDisposal(window);
     });
@@ -293,7 +312,7 @@ function createOverlayController({
     });
     scheduleHiddenDisposal(window);
 
-    window.loadFile(pathModule.join(__dirname, 'ui/overlay.html'), { query: { locale: getLocale() } }).catch((error) => {
+    window.loadFile(pathModule.join(__dirname, 'ui/overlay.html'), { query: localPageQuery() }).catch((error) => {
       if (overlayWindow !== window) return;
       log.warn?.('Failed to load overlay window:', error);
       disposeWindow();
@@ -316,6 +335,7 @@ function createOverlayController({
 
   function hideWindow() {
     showRequested = false;
+    hiddenForEmpty = false;
     const window = overlayWindow;
     if (!window || window.isDestroyed?.()) return;
     if (window.isVisible?.()) window.hide?.();
@@ -331,8 +351,19 @@ function createOverlayController({
   function revealWindow() {
     const window = overlayWindow;
     if (!showRequested || !rendererReady || !window || window.isDestroyed?.()) return;
+    const empty = viewState().participants.length === 0;
+    if (empty && settings.participants === 'speaking') {
+      // Only speakers are listed and it is quiet. The size of the next state is
+      // unknown, so wait for the page to measure it before showing again.
+      rendererSized = false;
+      hiddenForEmpty = true;
+      clearHiddenTimer();
+      if (window.isVisible?.()) window.hide?.();
+      return;
+    }
     // The first state is rendered and measured before the window becomes visible.
-    if (!rendererSized && viewState().participants.length > 0) return;
+    if (!rendererSized && !empty) return;
+    hiddenForEmpty = false;
     positionWindow();
     applyAlwaysOnTop();
     if (window.isVisible?.() !== true) {
@@ -431,16 +462,19 @@ function createOverlayController({
 
   function setSettings(patch) {
     const source = patch && typeof patch === 'object' ? patch : {};
-    const next = persistSettings({ ...settings, ...source });
+    const next = persistSettings(mergeOverlaySettings(settings, source));
     syncWindow();
     sendState();
+    // A participants filter change can empty or refill the list.
+    revealWindow();
     return next;
   }
 
   function setSnapshot(payload) {
     snapshot = sanitizeOverlaySnapshot(payload, { baseUrl: appUrl });
     sendState();
-    if (!rendererSized && snapshot.participants.length === 0) revealWindow();
+    // An empty list sends no size report, and a speaker who has just appeared must not wait for one.
+    if (hiddenForEmpty || viewState().participants.length === 0) revealWindow();
     return snapshot;
   }
 
@@ -479,6 +513,7 @@ function createOverlayController({
     overlayWindow = null;
     rendererReady = false;
     rendererSized = false;
+    hiddenForEmpty = false;
     showRequested = false;
   }
 
@@ -668,6 +703,7 @@ function createOverlayController({
     handleForeground,
     isGameMode: () => gameMode,
     recoverFromGpuCrash,
+    refreshTheme: sendState,
     removeAllowedGame,
     setSettings,
     setSnapshot,

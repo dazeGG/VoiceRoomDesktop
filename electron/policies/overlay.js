@@ -4,19 +4,28 @@ const { sanitizeAllowedExecutables } = require('./overlay-games');
 
 const OVERLAY_ANCHORS = Object.freeze(['top-left', 'top-right', 'bottom-left', 'bottom-right']);
 const OVERLAY_AVATAR_SIZES = Object.freeze(['small', 'medium', 'large']);
-const OVERLAY_MARGIN_PX = 16;
+// Plus the page's own 6px padding: the avatars sit 16px from the edge.
+const OVERLAY_MARGIN_PX = 10;
 const OVERLAY_MAX_PARTICIPANTS = 8;
 const OVERLAY_MAX_NAME_LENGTH = 40;
 const OVERLAY_ID_PATTERN = /^[A-Za-z0-9:_-]{1,64}$/;
 
-// The HUD always lets clicks through and always fades silent participants to 50 %,
-// so only these preferences are stored.
+const OVERLAY_NAME_MODES = Object.freeze(['always', 'speaking', 'never']);
+const OVERLAY_PARTICIPANT_MODES = Object.freeze(['all', 'speaking']);
+const OVERLAY_NAME_BACKGROUND_MIN = 20;
+const OVERLAY_NAME_BACKGROUND_MAX = 80;
+
+// The HUD always lets clicks through and always shows avatars at full opacity,
+// so only these preferences are stored. Older versions stored showNames instead of nameMode.
 const DEFAULT_OVERLAY_SETTINGS = Object.freeze({
   allowedExecutables: Object.freeze([]),
   anchor: 'top-left',
   avatarSize: 'medium',
   enabled: true,
-  showNames: true
+  nameBackground: 60,
+  nameMode: 'always',
+  participants: 'all',
+  showViewers: true
 });
 
 function stripControlCharacters(value) {
@@ -26,16 +35,51 @@ function stripControlCharacters(value) {
   }).join('');
 }
 
+// Whole percent in 20..80, or null when the value is not a number.
+function normalizeNameBackground(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.min(OVERLAY_NAME_BACKGROUND_MAX, Math.max(OVERLAY_NAME_BACKGROUND_MIN, Math.round(value)));
+}
+
+function pick(value, allowed) {
+  return allowed.includes(value) ? value : null;
+}
+
 function sanitizeOverlaySettings(payload) {
   const source = payload && typeof payload === 'object' ? payload : {};
+  const defaults = DEFAULT_OVERLAY_SETTINGS;
   return Object.freeze({
     allowedExecutables: sanitizeAllowedExecutables(source.allowedExecutables),
-    anchor: OVERLAY_ANCHORS.includes(source.anchor) ? source.anchor : DEFAULT_OVERLAY_SETTINGS.anchor,
-    avatarSize: OVERLAY_AVATAR_SIZES.includes(source.avatarSize)
-      ? source.avatarSize
-      : DEFAULT_OVERLAY_SETTINGS.avatarSize,
+    anchor: pick(source.anchor, OVERLAY_ANCHORS) ?? defaults.anchor,
+    avatarSize: pick(source.avatarSize, OVERLAY_AVATAR_SIZES) ?? defaults.avatarSize,
     enabled: source.enabled !== false,
-    showNames: source.showNames !== false
+    nameBackground: normalizeNameBackground(source.nameBackground) ?? defaults.nameBackground,
+    nameMode: pick(source.nameMode, OVERLAY_NAME_MODES) ?? (source.showNames === false ? 'never' : defaults.nameMode),
+    participants: pick(source.participants, OVERLAY_PARTICIPANT_MODES) ?? defaults.participants,
+    showViewers: source.showViewers !== false
+  });
+}
+
+// Applies a settings patch to the current settings. A value the patch gets wrong
+// keeps the user's current value instead of falling back to the default. Web apps
+// that predate nameMode only send showNames.
+function mergeOverlaySettings(current, patch) {
+  const base = sanitizeOverlaySettings(current);
+  const source = patch && typeof patch === 'object' ? patch : {};
+  let nameMode = pick(source.nameMode, OVERLAY_NAME_MODES);
+  if (nameMode === null && typeof source.showNames === 'boolean') {
+    if (!source.showNames) nameMode = 'never';
+    else nameMode = base.nameMode === 'never' ? 'always' : base.nameMode;
+  }
+  return sanitizeOverlaySettings({
+    allowedExecutables: Array.isArray(source.allowedExecutables) ? source.allowedExecutables : base.allowedExecutables,
+    anchor: pick(source.anchor, OVERLAY_ANCHORS) ?? base.anchor,
+    avatarSize: pick(source.avatarSize, OVERLAY_AVATAR_SIZES) ?? base.avatarSize,
+    enabled: typeof source.enabled === 'boolean' ? source.enabled : base.enabled,
+    nameBackground: normalizeNameBackground(source.nameBackground) ?? base.nameBackground,
+    nameMode: nameMode ?? base.nameMode,
+    participants: pick(source.participants, OVERLAY_PARTICIPANT_MODES) ?? base.participants,
+    showViewers: typeof source.showViewers === 'boolean' ? source.showViewers : base.showViewers
   });
 }
 
@@ -83,7 +127,8 @@ function sanitizeOverlayParticipant(payload, options = {}) {
     outputMuted: payload.outputMuted === true,
     self: payload.self === true,
     speaking: payload.speaking === true,
-    streaming: payload.streaming === true
+    streaming: payload.streaming === true,
+    watching: payload.watching === true
   });
 }
 
@@ -165,8 +210,11 @@ module.exports = {
   OVERLAY_AVATAR_SIZES,
   OVERLAY_MARGIN_PX,
   OVERLAY_MAX_PARTICIPANTS,
+  OVERLAY_NAME_MODES,
+  OVERLAY_PARTICIPANT_MODES,
   boundsOverlap,
   isOverlayHtmlUrl,
+  mergeOverlaySettings,
   resolveOverlayBounds,
   sanitizeOverlaySettings,
   sanitizeOverlaySnapshot,

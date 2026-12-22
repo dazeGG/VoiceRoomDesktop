@@ -510,6 +510,18 @@ test('annotated stop records receive health once without media credentials or de
   }
 });
 
+test('a lost subscription reaches the renderer and the log under its own code', async (t) => {
+  const entries = [];
+  const app = setup(t, { mode: 'lost-subscription', log: { info: (_message, summary) => entries.push(summary) } });
+  const stats = once(app.events, 'stats');
+  const fault = once(app.events, 'fault');
+  assert.deepEqual(await app.invoke('start', admission), { ok: true });
+  // The renderer holds its own watchdog while the helper is still recovering.
+  assert.equal((await stats)[0].recoveringTracks, 1);
+  assert.equal((await fault)[0].code, 'subscription-lost');
+  assert.equal(entries[0].reason, 'subscription-lost');
+});
+
 test('an unknown fallback reason still stops and cannot inject a string into the log', async (t) => {
   const entries = [];
   const app = setup(t, { log: { info: (_message, summary) => entries.push(summary) } });

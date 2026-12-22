@@ -197,7 +197,7 @@ class VoiceSession extends EventEmitter {
       if (frame.id === 0) {
         if (frame.kind === 'fault') {
           const code = exact(frame.payload, ['code']) && frame.payload.code;
-          if (code === 'output-not-rendering' || code === 'device-probe-timeout' ||
+          if (code === 'output-not-rendering' || code === 'device-probe-timeout' || code === 'subscription-lost' ||
               (this.privateV1 && code === 'private-agreement') ||
               ((this.ownerV2 || this.privateV1) && ['owner-reconnect', 'media-capacity', 'input-unavailable'].includes(code))) fail(code, true);
           else fail(['bad-frame', 'frame-size'].includes(code) ? 'helper-fault' : 'bad-event');

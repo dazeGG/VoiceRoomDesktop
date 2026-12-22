@@ -422,6 +422,46 @@ test('native AEC uses the received peer as reference and preserves simultaneous 
 });
 
 if (livekit && webRepo && helper) {
+  test('the browser mix keeps its device clock when the last remote microphone leaves', { timeout: 40000 }, async t => {
+    const { dir, room, url } = await ownerLab(t, 19398, { browserPage: false });
+    const sender = childProcess(t, path.join(path.dirname(helper), 'examples', 'smoke_sender.exe'), [url, '1000'],
+      ['pipe', 'pipe', 'ignore']);
+    const lines = createInterface({ input: sender.stdout });
+    const published = once(lines, 'line', { signal: AbortSignal.timeout(12000) });
+    sender.stdin.write(jwt(room, 'speaker02', true) + '\n');
+    const [sid] = await published;
+    const control = helperControl(t, dir);
+    const identity = 'speaker01#owner.' + randomUUID().replaceAll('-', '');
+    await control.waitFrame(f => f.kind === 'ready');
+    assert.ok((await control.command('owner-join', {
+      room, identity, generation: 'd'.repeat(32), url, tracks: [sid], token: jwt(room, identity, false), muted: false
+    })).data);
+    const silence = Buffer.alloc(3840);
+    let sequence = 0;
+    const stats = [];
+    // Keep the route fed while waiting: the helper retires a silent one.
+    async function until(check) {
+      const end = performance.now() + 8000;
+      for (;;) {
+        assert.deepEqual((await control.command('owner-playout', { sequence: ++sequence }, silence)).data, {});
+        const fault = await Promise.race([control.waitFrame(f => f.kind === 'fault'), delay(30, null)]);
+        assert.equal(fault, null, 'helper faulted: ' + fault?.payload?.code);
+        const next = await Promise.race([control.waitFrame(f => f.kind === 'stats' && !stats.includes(f)),
+          delay(30, null)]);
+        if (next) {
+          stats.push(next);
+          if (check(next.payload)) return next.payload;
+        }
+        assert.ok(performance.now() < end, 'no matching stats: ' + JSON.stringify(stats.at(-1)?.payload));
+      }
+    }
+    await until(s => s.receiveStreams === 1 && s.renderPulls > 0);
+    sender.stdin.write('leave\n');
+    const alone = await until(s => s.receiveStreams === 0 && s.attachedTracks === 0);
+    for (let n = 0; n < 4; n++) await until(s => s.renderPulls > alone.renderPulls && s.playoutRunning);
+    await control.command('shutdown', {});
+  });
+
   test('split owner capture receives only the current render device delay', { timeout: 30000 }, async t => {
     const { dir, admin, room, url } = await ownerLab(t, 19394, { browserPage: false });
     const control = helperControl(t, dir, { echo: true, renderDelay: true });

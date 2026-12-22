@@ -16,6 +16,22 @@ function jwt(room, identity, publish, lifetimeSeconds = 180) {
   return body + '.' + createHmac('sha256', 'secret').update(body).digest('base64url');
 }
 
+// RoomService calls on the private --dev server, as its operator would make them.
+async function roomService(base, room, method, body) {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const exp = Math.floor(Date.now() / 1000) + 60;
+  const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.'
+    + encode({ iss: 'devkey', sub: 'operator', exp, video: { room, roomAdmin: true } });
+  const token = unsigned + '.' + createHmac('sha256', 'secret').update(unsigned).digest('base64url');
+  const reply = await fetch(base + '/twirp/livekit.RoomService/' + method, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify({ room, ...body }),
+    signal: AbortSignal.timeout(2000)
+  });
+  assert.ok(reply.ok, method + ' failed with ' + reply.status);
+}
+
 function childProcess(t, exe, args, stdio, env = process.env) {
   const child = spawn(exe, args, { windowsHide: true, stdio, env });
   const exit = once(child, 'close');
@@ -47,4 +63,4 @@ function startLiveKit(t, exe, port, { advertiseInternalIP = true, rtc = [], repo
   return childProcess(t, exe, args, ['ignore', 'ignore', report ? 'pipe' : 'ignore']);
 }
 
-module.exports = { childProcess, jwt, startLiveKit, LOOPBACK_ICE_ARG };
+module.exports = { childProcess, jwt, roomService, startLiveKit, LOOPBACK_ICE_ARG };

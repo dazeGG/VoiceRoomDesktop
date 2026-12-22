@@ -50,13 +50,20 @@ impl Counters {
 pub struct ReceiverStats {
     totals: Counters,
     last: [HashMap<String, Counters>; 2],
+    live: HashSet<String>,
 }
 
 impl ReceiverStats {
+    /// Whether the last report held an audio receive stream for this track.
+    pub fn receives(&self, track: &str) -> bool {
+        self.live.contains(track)
+    }
+
     pub fn sample(&mut self, reports: [&[RtcStats]; 2]) -> Value {
         let mut rtt: Option<f64> = None;
         // Unlike the totals, this counts only what the current report holds.
         let mut receive_streams = 0_u64;
+        self.live.clear();
         for (last, report) in self.last.iter_mut().zip(reports) {
             let selected: HashSet<_> = report
                 .iter()
@@ -71,6 +78,7 @@ impl ReceiverStats {
                 match row {
                     RtcStats::InboundRtp(row) if row.stream.kind == "audio" => {
                         receive_streams += 1;
+                        self.live.insert(row.inbound.track_identifier.clone());
                         let current = Counters {
                             jitter_buffer_delay: row.inbound.jitter_buffer_delay,
                             jitter_buffer_emitted_count: row.inbound.jitter_buffer_emitted_count,

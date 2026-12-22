@@ -550,6 +550,7 @@ bool AdmProxy::SwitchReceiveOutput(const std::string& guid) {
       auto fixture = webrtc::make_ref_counted<SyntheticAudioDevice>(env_);
 #if defined(VOICEROOM_RECEIVE_TEST)
       if (guid == "test-output:echo") fixture->UseTestEchoOutput();
+      if (guid == "test-output:no-reinit") fixture->UseTestReinitFailure();
 #endif
       candidate = std::move(fixture);
     } else {

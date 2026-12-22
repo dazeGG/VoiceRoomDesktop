@@ -135,6 +135,7 @@ function rendererEvent({ kind, payload }, exclusive) {
       totalSamplesReceived: payload.totalSamplesReceived,
       ...(exclusive && Number.isSafeInteger(payload.packetsReceived) && { packetsReceived: payload.packetsReceived }),
       packetsLost: payload.packetsLost,
+      ...(payload.recoveringTracks > 0 && { recoveringTracks: payload.recoveringTracks }),
       rttSeconds: payload.rtt,
       at: Date.now()
     };

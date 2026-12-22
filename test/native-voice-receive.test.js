@@ -10,7 +10,7 @@ const { createInterface } = require('node:readline');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { VoiceSession } = require('../electron/native/voice');
-const { childProcess, jwt, startLiveKit } = require('./fixtures/native-voice-livekit');
+const { childProcess, jwt, roomService, startLiveKit } = require('./fixtures/native-voice-livekit');
 
 const livekit = process.env.VR_VOICE_TEST_LIVEKIT;
 const target = path.resolve(__dirname, '..', 'native', 'voice', process.env.CARGO_TARGET_DIR || 'target',
@@ -48,7 +48,7 @@ async function publisher(t, room, identity, amplitude, dtx = false) {
     assert.match(sid, /^TR_/);
     return sid;
   }
-  return { sid: await publish(jwt(room, identity, true)), republish: () => publish('republish'), command };
+  return { sid: await publish(jwt(room, identity, true)), republish: () => publish('republish'), command, child };
 }
 
 function startHelper(t, endpointFile) {
@@ -466,4 +466,122 @@ test('receive stays healthy across DTX, remote mute and 1/5/24 remote microphone
       'active output did not pull the microphone mix');
   }
   await session.stop();
+});
+
+test('a withdrawn subscription is recovered or reported, never blamed on the output device', {
+  skip: !livekit && 'set VR_VOICE_TEST_LIVEKIT and build the receive-test helper and examples',
+  timeout: 90000
+}, async (t) => {
+  const room = 'native-subscription-' + randomUUID();
+  const work = path.join(target, room);
+  mkdirSync(work);
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const endpointFile = path.join(work, 'outputs.json');
+  writeFileSync(endpointFile, JSON.stringify([endpoint('subscription', true)]));
+  const server = startLiveKit(t, livekit, port);
+  await until(() => {
+    assert.equal(server.exitCode, null, 'LiveKit exited during startup');
+    return fetch(base, { signal: AbortSignal.timeout(500) }).then((reply) => reply.ok, () => false);
+  }, 'LiveKit did not start');
+  const listener = 'listener#voice.fixture';
+  const unsubscribe = (sid) => roomService(base, room, 'UpdateSubscriptions',
+    { identity: listener, track_sids: [sid], subscribe: false });
+
+  const speaker = await publisher(t, room, 'speaker', 1000);
+  // Muted before the subscription: attached, and no receive stream until it speaks.
+  const quiet = await publisher(t, room, 'quiet', 1000);
+  assert.equal(await quiet.command('mute'), 'mute');
+  const { session, events } = startHelper(t, endpointFile);
+  const terminals = [];
+  session.on('terminal', (code) => terminals.push(code));
+  await session.start();
+  const joined = events.length;
+  await session.request('join', {
+    url, token: jwt(room, listener, false), tracks: [quiet.sid], muted: false
+  });
+  const statsFrom = (from) => events.slice(from).filter(({ kind }) => kind === 'stats').map(({ payload }) => payload);
+  await delay(11000);
+  assert.deepEqual(terminals, [], 'a muted publisher was treated as a lost subscription');
+  assert.ok(statsFrom(joined).length >= 9);
+  assert.ok(statsFrom(joined).slice(2).every((s) =>
+    s.recoveringTracks === 0 && s.attachedTracks === 1 && s.receiveStreams === 0));
+
+  async function playing(tracks, message) {
+    const from = events.length;
+    await until(() => statAfter(events, from, (s) => s.playoutRunning && s.receiveStreams === tracks
+      && s.attachedTracks === tracks && s.recoveringTracks === 0), message, 9000);
+    const settled = events.length;
+    const first = await until(() => statAfter(events, settled, () => true), message);
+    await until(() => statAfter(events, settled, (s) => s.totalSamplesReceived > first.totalSamplesReceived
+      && s.renderPulls > 0), message);
+  }
+  async function recovers(sid, tracks) {
+    const from = events.length;
+    await unsubscribe(sid);
+    await until(() => statAfter(events, from, (s) => s.recoveringTracks === 1), 'the withdrawal was not noticed');
+    await playing(tracks, 'the subscription was not recovered');
+    assert.deepEqual(terminals, []);
+  }
+
+  await session.request('update', { tracks: [speaker.sid] });
+  await playing(1, 'the speaker never played');
+  // The only stream: WebRTC stops playout altogether.
+  await recovers(speaker.sid, 1);
+
+  assert.equal(await quiet.command('unmute'), 'unmute');
+  await session.request('update', { tracks: [speaker.sid, quiet.sid] });
+  await playing(2, 'both speakers never played');
+  // One of two: playout keeps running for the other.
+  await recovers(speaker.sid, 2);
+
+  const calm = events.length;
+  assert.equal(await quiet.command('mute'), 'mute');
+  await delay(4000);
+  quiet.child.stdin.write('leave\n');
+  await once(quiet.child, 'close');
+  const republished = await speaker.republish();
+  await session.request('update', { tracks: [republished] });
+  await delay(4000);
+  await playing(1, 'the republished track never played');
+  assert.deepEqual(terminals, [], 'mute, leave or republish was treated as a failure');
+  assert.ok(statsFrom(calm).every((s) => s.renderGeneration === 1));
+
+  // Revoked permission cannot be recovered. WebRTC stops playout, so the
+  // device sees no more pulls; that must not reopen or blame the device.
+  const revoked = events.length;
+  const terminal = once(session, 'terminal', { signal: AbortSignal.timeout(20000) });
+  await roomService(base, room, 'UpdateParticipant',
+    { identity: listener, permission: { can_subscribe: false, can_publish: false } });
+  assert.deepEqual(await terminal, ['subscription-lost']);
+  assert.ok(statsFrom(revoked).some((s) => s.playoutRunning === false));
+  assert.ok(statsFrom(revoked).every((s) => s.renderGeneration === 1));
+});
+
+test('a receive stream that cannot be played out is an output failure, not a lost subscription', {
+  skip: !livekit && 'set VR_VOICE_TEST_LIVEKIT and build the receive-test helper and examples',
+  timeout: 40000
+}, async (t) => {
+  const room = 'native-playout-' + randomUUID();
+  const work = path.join(target, room);
+  mkdirSync(work);
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const endpointFile = path.join(work, 'outputs.json');
+  // Opens like any endpoint, then refuses to initialize playout for WebRTC.
+  writeFileSync(endpointFile, JSON.stringify([endpoint('no-reinit', true)]));
+  const server = startLiveKit(t, livekit, port);
+  await until(() => {
+    assert.equal(server.exitCode, null, 'LiveKit exited during startup');
+    return fetch(base, { signal: AbortSignal.timeout(500) }).then((reply) => reply.ok, () => false);
+  }, 'LiveKit did not start');
+  const speaker = await publisher(t, room, 'speaker', 1000);
+  const { session, events } = startHelper(t, endpointFile);
+  await session.start();
+  const terminal = once(session, 'terminal', { signal: AbortSignal.timeout(15000) });
+  await session.request('join', {
+    url, token: jwt(room, 'listener#voice.fixture', false), tracks: [speaker.sid], muted: false
+  });
+  assert.deepEqual(await terminal, ['output-not-rendering']);
+  const stats = events.filter(({ kind }) => kind === 'stats').map(({ payload }) => payload);
+  assert.ok(stats.some((s) => !s.playoutRunning && s.receiveStreams === 1));
+  assert.ok(stats.every((s) => s.recoveringTracks === 0 && s.desiredTracks === 1));
 });

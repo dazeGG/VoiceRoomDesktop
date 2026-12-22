@@ -190,10 +190,27 @@ fn set_playout(enabled: bool) {
 fn healthy(id: &str, expect_render: bool) -> bool {
     #[cfg(feature = "receive-test")]
     if id.starts_with("test-output:") && std::env::var_os("VR_VOICE_TEST_ENDPOINTS").is_some() {
-        return true;
+        // Like a WASAPI endpoint, a virtual one has no render session while
+        // WebRTC playout is stopped.
+        return !expect_render || playout_started();
     }
     let sessions = render_sessions(id);
     sessions >= i32::from(expect_render)
+}
+
+fn playout_started() -> bool {
+    LkRuntime::instance().pc_factory().playout_started()
+}
+
+// Whether the open endpoint owes completed pulls. WebRTC stops playout when its
+// last receive stream is removed, and pulls stop with it, which says nothing
+// about the device. The browser mix needs the clock regardless, so it starts
+// playout again and keeps expecting pulls whether or not that worked.
+fn pulls_due(browser: bool, playing: bool, restart: impl FnOnce()) -> bool {
+    if !playing && browser {
+        restart();
+    }
+    playing || browser
 }
 
 #[derive(Default)]
@@ -201,11 +218,13 @@ struct RenderProgress {
     pulls: u64,
     generation: u64,
     last_progress: Option<Instant>,
+    restarting: bool,
 }
 
 impl RenderProgress {
     fn observe(&mut self, pulls: u64, age: Duration, now: Instant) {
         if pulls > self.pulls {
+            self.restarting = false;
             self.last_progress = Some(now.checked_sub(age).unwrap_or(now));
         } else if self.last_progress.is_none() {
             self.last_progress = Some(now);
@@ -218,6 +237,15 @@ impl RenderProgress {
         // prove a completed pull or extend the ongoing recovery deadline.
         self.generation += 1;
         self.pulls = 0;
+    }
+
+    // A restarted playout gets the whole deadline to deliver its first pull,
+    // once: restarting again without a pull does not extend it.
+    fn restarted(&mut self, now: Instant) {
+        if !self.restarting {
+            self.restarting = true;
+            self.last_progress = Some(now);
+        }
     }
 
     fn disarm(&mut self) {
@@ -293,7 +321,18 @@ impl Output {
 
     fn refresh(&mut self, expect_render: bool) -> bool {
         let now = Instant::now();
-        if expect_render && !self.muted && self.platform_id.is_some() {
+        let mut expect_render = expect_render && !self.muted;
+        let mut restarted = false;
+        if expect_render && self.platform_id.is_some() {
+            expect_render = pulls_due(self.browser_playout, playout_started(), || {
+                let runtime = LkRuntime::instance();
+                let factory = runtime.pc_factory();
+                factory.init_playout();
+                factory.start_playout();
+                restarted = true;
+            });
+        }
+        if expect_render && self.platform_id.is_some() {
             // Read the active transport before a health probe can replace it.
             let mut age_ms = -1;
             let pulls = LkRuntime::instance()
@@ -304,6 +343,9 @@ impl Output {
                 Duration::from_millis(age_ms.max(0) as u64),
                 Instant::now(),
             );
+            if restarted {
+                self.progress.restarted(Instant::now());
+            }
         } else {
             self.progress.disarm();
         }
@@ -386,9 +428,8 @@ impl Output {
                 .pc_factory()
                 .receive_output_pulls(&mut last_pull_age_ms)
         });
-        let playout_started = LkRuntime::instance().pc_factory().playout_started();
         json!({
-            "playoutRunning": playout_started,
+            "playoutRunning": playout_started(),
             "captureSessions": capture_sessions,
             "renderSessions": render_sessions,
             "renderGeneration": self.progress.generation,
@@ -476,6 +517,34 @@ mod tests {
             progress.observe(0, Duration::ZERO, now);
             assert_eq!(progress.stalled(now), second == 2);
         }
+    }
+
+    #[test]
+    fn the_browser_mix_expects_pulls_even_when_playout_did_not_restart() {
+        let mut restarts = 0;
+        // `playing` was read before a restart that may not bring playout up.
+        assert!(pulls_due(true, false, || restarts += 1));
+        assert_eq!(restarts, 1);
+        assert!(pulls_due(true, true, || restarts += 1));
+        assert!(pulls_due(false, true, || restarts += 1));
+        assert!(!pulls_due(false, false, || restarts += 1));
+        assert_eq!(restarts, 1);
+    }
+
+    #[test]
+    fn a_restart_gets_one_deadline_to_deliver_a_pull() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut progress = RenderProgress::default();
+        progress.observe(10, Duration::ZERO, start);
+        progress.restarted(at(5));
+        assert!(!progress.stalled(at(6)));
+        // A device that stays dead is not excused by restarting it again.
+        progress.restarted(at(6));
+        assert!(progress.stalled(at(7)));
+        progress.observe(11, Duration::ZERO, at(8));
+        progress.restarted(at(12));
+        assert!(!progress.stalled(at(13)));
     }
 
     #[test]

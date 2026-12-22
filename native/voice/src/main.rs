@@ -8,6 +8,7 @@ mod parent;
 mod private_call;
 mod protocol;
 mod stats;
+mod subscription_watch;
 
 use audio::Output;
 use device_worker::{DeviceWorker, PROBE_TIMEOUT};
@@ -113,6 +114,7 @@ struct Session {
     device_state: Value,
     tracks: HashSet<String>,
     stats: stats::ReceiverStats,
+    watch: subscription_watch::SubscriptionWatch,
     volumes: HashMap<String, f64>,
     master_volume: f64,
 }
@@ -172,6 +174,7 @@ impl Session {
             device_state,
             tracks: join.tracks,
             stats: stats::ReceiverStats::default(),
+            watch: subscription_watch::SubscriptionWatch::default(),
             volumes: join.volumes,
             master_volume: join.master_volume,
         };
@@ -204,28 +207,33 @@ impl Session {
         Ok(())
     }
 
-    fn reconcile(&self) {
+    // Whether this is a microphone the client asked to hear.
+    fn wants(&self, participant: &RemoteParticipant, publication: &RemoteTrackPublication) -> bool {
         let identity = self.room.local_participant().identity();
         let canonical = identity
             .as_str()
             .split_once("#voice.")
             .or_else(|| identity.as_str().split_once("#owner."))
             .map(|(peer, _)| peer);
+        let remote_identity = participant.identity();
+        let is_self =
+            canonical.is_some() && canonical == remote_identity.as_str().split('#').next();
+        !is_self
+            && self
+                .private
+                .as_ref()
+                .is_none_or(|call| call.permits(&self.room, participant, publication))
+            && publication.kind() == TrackKind::Audio
+            && publication.source() == TrackSource::Microphone
+            && self.tracks.contains(publication.sid().as_str())
+    }
+
+    fn reconcile(&self) {
         let mut subscriptions = Vec::new();
         for participant in self.room.remote_participants().into_values() {
-            let remote_identity = participant.identity();
-            let remote_peer = remote_identity.as_str().split('#').next();
-            let is_self = canonical.is_some() && canonical == remote_peer;
             for publication in participant.track_publications().into_values() {
                 let sid = publication.sid();
-                let desired = !is_self
-                    && self
-                        .private
-                        .as_ref()
-                        .is_none_or(|call| call.permits(&self.room, &participant, &publication))
-                    && publication.kind() == TrackKind::Audio
-                    && publication.source() == TrackSource::Microphone
-                    && self.tracks.contains(sid.as_str());
+                let desired = self.wants(&participant, &publication);
                 if let Some(RemoteTrack::Audio(track)) = publication.track() {
                     let authenticated = self.private.as_ref().is_none_or(|p| {
                         p.authenticated_receiver(&self.room, &participant, &publication, desired)
@@ -247,7 +255,7 @@ impl Session {
                     && self.private.as_ref().is_some_and(|p| {
                         p.retains_receiver(&self.room, &participant, &publication)
                     });
-                let subscribed = desired || retain;
+                let subscribed = (desired || retain) && !self.watch.holds(sid.as_str());
                 if subscribed != publication.is_desired() {
                     subscriptions.push((publication, subscribed));
                 }
@@ -276,6 +284,49 @@ impl Session {
                                 })
                         })
                     })))
+    }
+
+    // Requested audio that WebRTC cannot play is a subscription problem, which
+    // the output device cannot fix. Runs once per stats sample.
+    fn watch_subscriptions(
+        &mut self,
+        playout: subscription_watch::Playout,
+    ) -> subscription_watch::Verdict {
+        let judged = self.room.connection_state() == ConnectionState::Connected
+            && self
+                .private
+                .as_ref()
+                .is_none_or(|call| call.activated(&self.room));
+        if !judged {
+            let changed = self.watch.reset();
+            if changed {
+                self.reconcile();
+            }
+            return subscription_watch::Verdict::default();
+        }
+        let mut wanted = Vec::new();
+        for participant in self.room.remote_participants().into_values() {
+            for publication in participant.track_publications().into_values() {
+                if !self.wants(&participant, &publication) {
+                    continue;
+                }
+                let track = match publication.track() {
+                    Some(RemoteTrack::Audio(track)) => Some(track),
+                    _ => None,
+                };
+                wanted.push(subscription_watch::Wanted {
+                    sid: publication.sid().to_string(),
+                    attached: track.is_some(),
+                    muted: publication.is_muted(),
+                    stream: track.is_some_and(|track| self.stats.receives(&track.rtc_track().id())),
+                });
+            }
+        }
+        let verdict = self.watch.observe(&wanted, playout, Instant::now());
+        if verdict.changed {
+            self.reconcile();
+        }
+        verdict
     }
 
     fn reported_device(&self) -> Value {
@@ -1083,8 +1134,23 @@ async fn run(
                 }
                 match health {
                     Ok(health) => {
-                        if let Ok(stats) = joined.stats(health).await {
+                        if let Ok(mut stats) = joined.stats(health).await {
+                            let verdict = joined.watch_subscriptions(subscription_watch::Playout {
+                                running: stats["playoutRunning"] == true,
+                                streams: stats["receiveStreams"].as_u64().unwrap_or(0),
+                                muted: joined.device_state["muted"] == true,
+                            });
+                            stats["recoveringTracks"] = verdict.recovering.into();
                             emit(&output, epoch, 0, "stats", stats)?;
+                            let fault = if verdict.playout_failed {
+                                Some("output-not-rendering")
+                            } else {
+                                verdict.lost.then_some("subscription-lost")
+                            };
+                            if let Some(code) = fault {
+                                emit(&output, epoch, 0, "fault", json!({ "code": code }))?;
+                                break;
+                            }
                         }
                     }
                     Err(code) => {

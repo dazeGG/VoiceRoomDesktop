@@ -66,7 +66,6 @@
       watchingStream: 'Смотрит ваш стрим',
       leaveCall: 'Отключиться от звонка',
       stay: 'Остаться'
-
     },
     en: {
       unread: 'Unread: {count}', micOn: 'Unmute microphone', micOff: 'Mute microphone',
@@ -132,7 +131,6 @@
       watchingStream: 'Watching your stream',
       leaveCall: 'Leave the call',
       stay: 'Stay'
-
     },
     fr: {
       unread: 'Non lus : {count}', micOn: 'Activer le microphone', micOff: 'Couper le microphone',
@@ -198,7 +196,6 @@
       watchingStream: 'Regarde votre partage',
       leaveCall: 'Quitter l’appel',
       stay: 'Rester'
-
     }
   };
 

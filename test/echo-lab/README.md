@@ -18,6 +18,7 @@ node test/echo-lab/analyze.js <stimulus> <runs>    # metrics.json beside each ru
 node test/echo-lab/summary.js <runs>               # median and range per condition
 node test/echo-lab/words.js <stimulus> <runs> <words.json> _1
 node test/echo-lab/clips.js <scenes.json> <out>    # blind listening clips and key.md
+node test/echo-lab/experiment.js <stimulus> <run>  # one change around closed capture
 ```
 
 A run keeps every APM block: what was played, what the virtual microphone

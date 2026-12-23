@@ -142,6 +142,8 @@ extern "C" int voice_test_apm_offline(const char* input, const char* output,
       }
       side.fill(0);
       result = apm->ProcessReverseStream(render.data(), stereo, stereo, render.data());
+    } else if (header[0] == 'z') {
+      result = apm->Initialize();  // Trial: start afresh when capture reopens.
     } else if (header[0] == 'c') {
       apm->set_stream_delay_ms(0);
       result = apm->ProcessStream(block.data(), mono, mono, block.data());

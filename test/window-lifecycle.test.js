@@ -244,23 +244,6 @@ describe('window lifecycle controller', () => {
     assert.equal(tray.tooltip, 'VoiceRoom');
   });
 
-  it('swaps the tray icon when the app icon theme changes', () => {
-    let theme = 'icon.ico';
-    const { controller, trayInstances } = createControllerHarness({
-      resolveTrayIconPath: ({ inCall = false } = {}) => (inCall ? `in-call-${theme}` : theme)
-    });
-    controller.refreshTrayIcon();
-    controller.installTray();
-    assert.equal(trayInstances[0].iconPath, 'icon.ico');
-
-    theme = 'ice.ico';
-    controller.refreshTrayIcon();
-    assert.equal(trayInstances[0].iconPath, 'ice.ico');
-
-    controller.setCallMenu({ inCall: true, items: [], tooltip: 'VoiceRoom' });
-    assert.equal(trayInstances[0].iconPath, 'in-call-ice.ico');
-  });
-
   it('creates the tray with the call state set before it existed', () => {
     const { controller, trayInstances } = createControllerHarness();
     controller.setCallMenu({ inCall: true, items: [{ label: 'Отключиться', click() {} }], tooltip: 'VoiceRoom — в звонке' });

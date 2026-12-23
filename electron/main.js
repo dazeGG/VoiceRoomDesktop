@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { configureDesktopAttentionIpc } = require('./attention');
-const { createAppIconController } = require('./app-icon');
+const { createAppThemeController } = require('./app-theme');
 const { createAutostartController } = require('./autostart');
 const { createDesktopSettingsStore } = require('./desktop-settings');
 const { createDesktopStatistics } = require('./statistics');
@@ -253,7 +253,7 @@ const windowLifecycle = createWindowLifecycleController({
   Tray,
   app,
   platform: process.platform,
-  resolveTrayIconPath: (options) => resolveWindowsTrayIconPath({ ...options, theme: appIcon.getTheme() })
+  resolveTrayIconPath: resolveWindowsTrayIconPath
 });
 
 const windowState = createWindowStateController({
@@ -309,18 +309,12 @@ windowLifecycle.setStatisticsToggle(statisticsToggle);
 const localeController = createLocaleController({
   app, settingsStore: desktopSettings, getWindows: () => BrowserWindow.getAllWindows(), isTrustedFrame, log
 });
-const appIcon = createAppIconController({
-  app,
-  getMainWindow: () => windowLifecycle.getMainWindow(),
+const appTheme = createAppThemeController({
   log,
-  nativeImage,
-  refreshTray: () => {
-    windowLifecycle.refreshTrayIcon();
-    overlay.refreshTheme();
-  },
+  onChange: () => overlay.refreshTheme(),
   settingsStore: desktopSettings
 });
-setThemeSource(() => appIcon.getTheme());
+setThemeSource(() => appTheme.getTheme());
 let backgroundUpdates = null;
 let launchInProgress = null;
 // Replaced by the guarded launcher once the single-instance lock is held.
@@ -351,7 +345,7 @@ const overlay = createOverlayController({
   appUrl: APP_URL,
   callControls,
   fs,
-  getTheme: () => appIcon.getTheme(),
+  getTheme: () => appTheme.getTheme(),
   log,
   onGameModeChange: systemEvents.setGameMode,
   path,
@@ -558,7 +552,6 @@ const appBootstrap = createAppBootstrap({
   canBrowserCapture: () => nativeVoice?.canBrowserCapture() !== false,
   onMainWindowCreated: (window) => {
     nativeVoice?.attachWindow(window);
-    appIcon.attachWindow(window);
     backgroundThrottling.attachWindow(window);
     systemEvents.attachWindow(window);
     updateBridge.attachWindow(window);
@@ -762,7 +755,7 @@ if (!gotLock) {
       updateBridge.configureIpc({ ipcMain, isTrustedFrame });
       desktopStatistics.configureIpc({ ipcMain, isTrustedFrame });
       autostart.configureIpc({ ipcMain, isTrustedFrame });
-      appIcon.configureIpc({ ipcMain, isTrustedFrame });
+      appTheme.configureIpc({ ipcMain, isTrustedFrame });
       callControls.configureIpc({ ipcMain, isTrustedFrame });
       overlay.configureIpc({ ipcMain, isTrustedFrame });
       diagnostics.configureIpc({ ipcMain, isTrustedFrame });

@@ -9,7 +9,7 @@ const DEFAULT_THEME = 'graphite-volt';
 let readTheme = () => DEFAULT_THEME;
 
 /**
- * The web app's colour theme, as last reported to the app icon controller. The
+ * The web app's colour theme, as last reported to the app theme controller. The
  * shell's own pages open in it, also before the web app has loaded.
  * @param {() => string} reader
  */

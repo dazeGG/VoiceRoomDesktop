@@ -128,6 +128,8 @@ fn main() {
     builder.define("WEBRTC_APM_DEBUG_DUMP", "0");
     if cfg!(feature = "voice-receive-test") {
         builder.define("VOICEROOM_RECEIVE_TEST", None);
+        println!("cargo:rerun-if-changed=src/voice_test.cpp");
+        builder.file("src/voice_test.cpp");
     }
 
     println!("cargo:rustc-link-search=native={}", webrtc_lib.to_str().unwrap());

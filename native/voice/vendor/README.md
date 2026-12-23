@@ -69,7 +69,9 @@ compares the output against the actual Electron OfflineAudioContext.
 
 The local SFU test sends native playout back to a virtual microphone after
 50 ms, mixes in an independent near-end tone, and compares far/near power with
-AEC enabled and bypassed. The regular mixed owner's browser audio enters
+AEC enabled and bypassed. The receive-test build can also feed speech into that
+microphone, record every APM block and run the same APM offline; see
+[the echo measurement](../../../test/echo-lab/README.md). The regular mixed owner's browser audio enters
 `ReceiveGainMixer` alongside native peer voices through `BrowserPlayoutSource`.
 The shared device pull supplies the AEC reverse stream for both. The mixed
 observer fixture measures independent remote microphone, Chromium-decoded

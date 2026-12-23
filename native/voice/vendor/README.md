@@ -89,9 +89,10 @@ AEC enabled and bypassed. The receive-test build can also feed speech into that
 microphone, record every APM block and run the same APM offline; see
 [the echo measurement](../../../test/echo-lab/README.md). The regular mixed owner's browser audio enters
 `ReceiveGainMixer` alongside native peer voices through `BrowserPlayoutSource`.
-The shared device pull supplies the AEC reverse stream for both. The mixed
-observer fixture measures independent remote microphone, Chromium-decoded
-screen audio and room cue bands. Physical room acoustics and speaker
+The shared device pull supplies the AEC reverse stream for both. The
+[speech echo tests](../../../test/native-voice-echo.test.js) play a remote
+microphone, Chromium-decoded screen audio and room cues through it at once.
+Physical room acoustics and speaker
 hardware require separate measurements.
 
 The optional RNNoise mode uses the web client's existing Xiph v0.2 commit

@@ -1,5 +1,6 @@
 #include "livekit/owner_processing.h"
 #include "livekit/owner_gain_limiter.h"
+#include "livekit/voice_test.h"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include "common_audio/resampler/include/push_resampler.h"
 #endif
 
+#include "modules/audio_processing/aec3/aec3_common.h"
 #include "modules/audio_processing/audio_buffer.h"
 
 namespace livekit_ffi {
@@ -60,6 +62,14 @@ class OwnerPostProcessing final : public webrtc::CustomProcessing {
     boosted_ = requested_gain > 1.f;
     const size_t channels = audio->num_channels();
     auto data = audio->channels();
+#if defined(VOICEROOM_RECEIVE_TEST)
+    if (audio->num_frames() == kVoiceTestFrame) {
+      std::array<int16_t, kVoiceTestFrame> tap;
+      for (int i = 0; i < kVoiceTestFrame; ++i)
+        tap[i] = static_cast<int16_t>(std::clamp(data[0][i], -32768.f, 32767.f));
+      VoiceTestDump('p', processed_++, 0, tap.data());
+    }
+#endif
 #if defined(WEBRTC_WIN)
     if (settings_->noise_mode.load(std::memory_order_relaxed) == 2) {
       auto denoiser = std::atomic_load(&settings_->denoiser);
@@ -128,6 +138,9 @@ class OwnerPostProcessing final : public webrtc::CustomProcessing {
   OwnerGainLimiter limiter_;
   bool boosted_ = false;
   uint64_t generation_ = 0;
+#if defined(VOICEROOM_RECEIVE_TEST)
+  uint32_t processed_ = 0;
+#endif
   int rate_ = 48000, gate_hold_ = 0, floor_hold_ = 0;
   float attack_ = 0, release_ = 0, detect_attack_ = 0, detect_release_ = 0, gain_smoothing_ = 0;
   float detector_ = 0, input_gain_ = 0, gate_gain_ = 1, peak_ = 0;
@@ -136,6 +149,51 @@ class OwnerPostProcessing final : public webrtc::CustomProcessing {
   size_t block_position_ = 0;
 };
 }  // namespace
+
+bool ReferenceGate::Feed() {
+  webrtc::MutexLock lock(&mutex_);
+  if (closed_) return false;
+  ++pending_;
+  return true;
+}
+
+int ReferenceGate::Level() const {
+  const size_t count = std::min(level_count_, kLevels);
+  std::array<int, kLevels> sorted = levels_;
+  std::nth_element(sorted.begin(), sorted.begin() + count / 2, sorted.begin() + count);
+  return sorted[count / 2];
+}
+
+bool ReferenceGate::Deliver() {
+  webrtc::MutexLock lock(&mutex_);
+  if (!closed_) {
+    levels_[level_count_++ % kLevels] = --pending_;
+    return true;
+  }
+  // The device that closed left this many reference blocks without a capture.
+  // The new one takes them up before the reference resumes. With none left,
+  // its first block has no partner.
+  const int level = Level();
+  // A device that stalled before it was closed leaves more reverse blocks than
+  // AEC3 queues for capture. It has dropped some, so there is no count left to
+  // restore: take the reference up again at once.
+  if (pending_ - level > static_cast<int>(webrtc::kRenderTransferQueueSizeFrames)) {
+    pending_ = level;
+    closed_ = false;
+    return true;
+  }
+  if (pending_ <= level) {
+    closed_ = false;
+    return false;
+  }
+  closed_ = --pending_ > level;
+  return true;
+}
+
+void ReferenceGate::Close() {
+  webrtc::MutexLock lock(&mutex_);
+  closed_ = level_count_ > 0;
+}
 
 std::unique_ptr<webrtc::CustomProcessing> CreateOwnerPostProcessing(
     std::shared_ptr<OwnerProcessingSettings> settings) {

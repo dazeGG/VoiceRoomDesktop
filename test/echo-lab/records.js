@@ -12,12 +12,28 @@ const NONE = 0xffffffff;
 function readEvents(file) {
   const data = readFileSync(file);
   const events = { r: [], d: [], c: [], p: [], all: [] };
+  let gated = false;
   for (let at = 0; at + SIZE <= data.length; at += SIZE) {
     const event = {
       type: String.fromCharCode(data.readUInt32LE(at)),
       a: data.readUInt32LE(at + 4), b: data.readUInt32LE(at + 8),
       pcm: data.subarray(at + HEADER, at + SIZE)
     };
+    if (event.type === 'g') {
+      gated = true;
+      continue;
+    }
+    // The microphone block recorded last never reached APM.
+    if (event.type === 'x') {
+      const dropped = events.c.pop();
+      events.all.splice(events.all.lastIndexOf(dropped), 1);
+      continue;
+    }
+    // Played, but APM was not given it as reference.
+    if (event.type === 'r') {
+      event.gated = gated;
+      gated = false;
+    }
     events[event.type].push(event);
     events.all.push(event);
   }
@@ -87,7 +103,10 @@ function idealRecords(file, run, events, speech, blocks) {
 
 // The live reverse and microphone blocks in their live order.
 function replayRecords(file, events) {
-  writeFileSync(file, Buffer.concat(events.all.filter(event => event.type !== 'p')
+  // A withheld block leaves out its stereo difference too.
+  const withheld = new Set(events.r.filter(event => event.gated).map(event => event.a));
+  writeFileSync(file, Buffer.concat(events.all
+    .filter(event => event.type !== 'p' && !((event.type === 'r' || event.type === 'd') && withheld.has(event.a)))
     .map(event => record(event.type, event.pcm))));
   return events.c.findIndex(event => event.b !== NONE) * BLOCK;
 }

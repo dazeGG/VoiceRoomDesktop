@@ -21,7 +21,8 @@ function ownerControl(t, helper, dir, { echo = false, aecDisabled = false, rende
   const inputs = path.join(dir, 'inputs.json');
   writeFileSync(inputs, JSON.stringify([{ id: 'test-input:tone', name: 'Test source', isDefault: true },
     { id: 'test-input:noise', name: 'Test noise', isDefault: false },
-    { id: 'test-input:echo', name: 'Simulated acoustic input', isDefault: false }]));
+    { id: 'test-input:echo', name: 'Simulated acoustic input', isDefault: false },
+    { id: 'test-input:echo2', name: 'Second simulated acoustic input', isDefault: false }]));
   const trace = echo && process.env.VR_VOICE_TEST_ECHO_TIMING === '1';
   const child = childProcess(t, helper, [epoch, String(process.pid), '--owner-v2'], ['pipe', 'pipe', trace || renderDelay ? 'pipe' : 'ignore'], {
     ...process.env, ...(aecDisabled && { VR_VOICE_TEST_AEC_DISABLED: '1' }), VR_VOICE_TEST_ENDPOINTS: endpoint, VR_VOICE_TEST_INPUTS: inputs, VR_VOICE_TEST_VIRTUAL_OUTPUTS: '1',

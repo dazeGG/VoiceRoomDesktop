@@ -67,6 +67,22 @@ the mono form of the shipped Electron compressor (6 ms lookahead, -3 dB
 hard knee, 20:1 ratio, 3 ms attack and 80 ms release). The DSP regression
 compares the output against the actual Electron OfflineAudioContext.
 
+While that input device is closed (mute, released push-to-talk, a device
+change), playout goes on but its mix is not given to APM as the reverse
+stream: `AdmProxy` pulls it with `PullRenderData` until the next device
+delivers. APM aligns the two streams by counting one capture block for each
+reverse block. A reference that runs on alone lets echo pass for about three
+seconds after the reopen, and a single missing or extra block at the hand-over
+does the same, so `ReferenceGate` keeps that count. Feeding silent capture
+blocks instead works for a short mute only: after a few seconds of far speech
+with a silent microphone the canceller has to learn the echo path again.
+Nothing is captured, processed or sent in place of the closed microphone.
+Recovery is not certain. In the echo lab about one reopen in six still leaked
+for a few seconds, against four in five without the gate: a newly opened device
+can start a block away from the closed one, and no count can tell. Quick
+push-to-talk presses during far speech recover worst, because the canceller has
+no history of the audio whose echo arrives at each reopen.
+
 The local SFU test sends native playout back to a virtual microphone after
 50 ms, mixes in an independent near-end tone, and compares far/near power with
 AEC enabled and bypassed. The receive-test build can also feed speech into that

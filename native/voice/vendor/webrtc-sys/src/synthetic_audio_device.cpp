@@ -77,6 +77,7 @@ struct TestEchoPath {
   const Stimulus stimulus;
   uint32_t position = 0;  // Blocks of the near-end clock.
   bool started = false;
+  bool reopened = false;
   bool starved = false;
   struct Observation {
     unsigned captures = 0;
@@ -106,7 +107,8 @@ struct TestEchoPath {
   bool primed = false;
   void reset_capture() {
     std::lock_guard<std::mutex> lock(mutex);
-    primed = false;  // The near-end clock keeps its place across a reopen.
+    primed = false;
+    reopened = true;
     if (trace) {
       observed = {};
       last_reported_render = next;
@@ -145,6 +147,10 @@ struct TestEchoPath {
       cursor = next - kEchoBlocks;
     const bool overrun = primed && next - cursor >= ring.size();
     if ((!primed || overrun) && next >= kEchoBlocks) {
+      // The near end keeps talking while its microphone is closed: after a
+      // reopen its clock has moved as far as playout has.
+      if (reopened && started) position += next - kEchoBlocks - cursor;
+      reopened = false;
       cursor = next - kEchoBlocks;
       primed = true;
     }

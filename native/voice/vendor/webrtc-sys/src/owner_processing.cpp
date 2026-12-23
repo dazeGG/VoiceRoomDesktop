@@ -10,6 +10,7 @@
 #include "common_audio/resampler/include/push_resampler.h"
 #endif
 
+#include "modules/audio_processing/aec3/aec3_common.h"
 #include "modules/audio_processing/audio_buffer.h"
 
 namespace livekit_ffi {
@@ -148,6 +149,51 @@ class OwnerPostProcessing final : public webrtc::CustomProcessing {
   size_t block_position_ = 0;
 };
 }  // namespace
+
+bool ReferenceGate::Feed() {
+  webrtc::MutexLock lock(&mutex_);
+  if (closed_) return false;
+  ++pending_;
+  return true;
+}
+
+int ReferenceGate::Level() const {
+  const size_t count = std::min(level_count_, kLevels);
+  std::array<int, kLevels> sorted = levels_;
+  std::nth_element(sorted.begin(), sorted.begin() + count / 2, sorted.begin() + count);
+  return sorted[count / 2];
+}
+
+bool ReferenceGate::Deliver() {
+  webrtc::MutexLock lock(&mutex_);
+  if (!closed_) {
+    levels_[level_count_++ % kLevels] = --pending_;
+    return true;
+  }
+  // The device that closed left this many reference blocks without a capture.
+  // The new one takes them up before the reference resumes. With none left,
+  // its first block has no partner.
+  const int level = Level();
+  // A device that stalled before it was closed leaves more reverse blocks than
+  // AEC3 queues for capture. It has dropped some, so there is no count left to
+  // restore: take the reference up again at once.
+  if (pending_ - level > static_cast<int>(webrtc::kRenderTransferQueueSizeFrames)) {
+    pending_ = level;
+    closed_ = false;
+    return true;
+  }
+  if (pending_ <= level) {
+    closed_ = false;
+    return false;
+  }
+  closed_ = --pending_ > level;
+  return true;
+}
+
+void ReferenceGate::Close() {
+  webrtc::MutexLock lock(&mutex_);
+  closed_ = level_count_ > 0;
+}
 
 std::unique_ptr<webrtc::CustomProcessing> CreateOwnerPostProcessing(
     std::shared_ptr<OwnerProcessingSettings> settings) {

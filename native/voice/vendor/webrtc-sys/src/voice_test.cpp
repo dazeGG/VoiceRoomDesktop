@@ -12,6 +12,7 @@
 
 #include "api/audio/audio_processing.h"
 #include "api/environment/environment_factory.h"
+#include "livekit/owner_processing.h"
 
 namespace livekit_ffi {
 namespace {
@@ -153,6 +154,23 @@ extern "C" int voice_test_apm_offline(const char* input, const char* output,
   std::fclose(in);
   std::fclose(out);
   return result;
+}
+
+// Drives a fresh reference gate: 'p' a playout pull, 'c' a delivered microphone
+// block, 'x' the input closing. Writes '1' where the reference was fed or the
+// block reached APM, '0' where not, and '.' for a close.
+extern "C" void voice_test_reference_gate(const char* script, char* result) {
+  livekit_ffi::ReferenceGate gate;
+  for (; *script; ++script, ++result) {
+    if (*script == 'p') {
+      *result = gate.Feed() ? '1' : '0';
+    } else if (*script == 'c') {
+      *result = gate.Deliver() ? '1' : '0';
+    } else {
+      gate.Close();
+      *result = '.';
+    }
+  }
 }
 
 #endif

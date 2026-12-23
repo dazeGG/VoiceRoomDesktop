@@ -51,7 +51,13 @@ const onFrame = ({ id, kind, payload }) => {
       captureSessions: 0,
       renderSessions: device.muted ? 0 : 1,
       ...(mode === 'render-health' && {
-        renderGeneration: 2, renderPulls: 17, lastRenderPullAgeMs: 180, packetsReceived: 90
+        renderGeneration: 2, renderPulls: 17, lastRenderPullAgeMs: 180, packetsReceived: 90,
+        playoutRunning: false, receiveStreams: 0, requestedTracks: 2, desiredTracks: 1, attachedTracks: 0
+      }),
+      ...(mode === 'lost-subscription' && {
+        renderGeneration: 1, renderPulls: 17, lastRenderPullAgeMs: 180, packetsReceived: 90,
+        playoutRunning: false, receiveStreams: 0, requestedTracks: 1, desiredTracks: 1, attachedTracks: 1,
+        recoveringTracks: 1
       })
     });
   };
@@ -125,7 +131,7 @@ const onFrame = ({ id, kind, payload }) => {
       device.outputDevice = payload.outputDevice ?? null;
       trackCount = payload.tracks?.length ?? 0;
       reply(device);
-      if (['bridge', 'render-health', 'hung-control', 'failed-unmute', 'lost-playout'].includes(mode)) {
+      if (['bridge', 'render-health', 'hung-control', 'failed-unmute', 'lost-playout', 'lost-subscription'].includes(mode)) {
         send('transport', { state: 'connected' });
         send('media-ready', { captureInitialized: false });
         publishState();
@@ -135,6 +141,7 @@ const onFrame = ({ id, kind, payload }) => {
         process.stdin.pause();
         setInterval(() => {}, 1000);
       }
+      if (mode === 'lost-subscription') setTimeout(() => send('fault', { code: 'subscription-lost' }), 100);
       if (mode === 'lost-playout') {
         setTimeout(() => {
           device.muted = true;

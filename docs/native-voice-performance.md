@@ -43,6 +43,41 @@ In the duplex profile each client receives the independent publisher and sends a
 
 All profiles use a minimal Electron UI. The duplex profile exercises microphone publication and remote decoding. The release workload also includes physical endpoints, the complete call UI, mouth-to-ear latency, mixed media, stressed networks and representative hardware.
 
+## LiveKit Rust 0.15.0 upgrade, 22 December 2026
+
+The Windows helper now uses LiveKit Rust 0.15.0 and WebRTC a6e4448. The
+[vendored changes](../native/voice/vendor/README.md) still handle device
+switches, per-speaker gain and owner capture. Keep native voice opt-in.
+
+The duplex fixture ran two four-trial blocks per build with ten seconds per
+trial on Windows, Electron 44.7.1, a Core i7-10700K and a loopback
+LiveKit 1.13.11-vr.1. Both synthetic microphones decoded in both directions.
+The sender stayed fixed. The browser control also moved between runs and
+other tests ran concurrently. Treat these short runs as a smoke check only.
+
+| Rust SDK | Client CPU, % of one core | Browser control, % | Client private MiB | Browser control MiB |
+|---|---:|---:|---:|---:|
+| 0.12.0 | 9.09 | 11.43 | 167.3 | 214.0 |
+| 0.15.0 | 9.87 | 12.99 | 161.4 | 196.7 |
+
+The [mixed echo test](../test/native-voice-owner-capture.test.js) requires
+more than 6 dB of normalized attenuation in each band. Run it against both
+web revisions. The older synthesized join cue uses a 760 Hz measurement
+band. The recorded cue uses its first note at 330 Hz to avoid the 400 Hz
+near-end tone. Results from different cues are not directly comparable.
+
+| Web revision | Rust SDK | Remote microphone | Screen | Join cue |
+|---|---|---:|---:|---:|
+| 147caabe (CI), focused | 0.15.0 | 38.5 dB | 33.5 dB | 25.8 dB |
+| 2e85b2ac, focused | 0.12.0 | 36.6 dB | 33.9 dB | 3.4 dB |
+| 2e85b2ac, focused | 0.15.0 | 35.3 dB | 34.4 dB | 4.1 dB |
+| 2e85b2ac, concurrent benchmark | 0.15.0 | 0.9 dB | 10.2 dB | 1.0 dB |
+
+The recorded cue missed the threshold on both builds. A previous run also
+showed [variable mixed echo attenuation](#ordinary-mixed-echo-qualification).
+The virtual sink cannot establish physical speaker performance or explain
+field reports of Windows device timeouts.
+
 ## Exploratory receive-companion baseline
 
 The five 15-second ABBA blocks in `.omx/bench-receive-abba` completed all 20 receive-only trials with zero missing memory samples. The browser and companion block medians were 3.89% and 5.41% of one core, and 186.15 and 199.63 MiB of private memory. The median paired differences were +1.54 percentage points and +13.96 MiB. The CPU differences ranged from −1.51 to +2.34 points. The companion consumed more private memory in every block. The B arm of this baseline kept its Chromium signaling connection.

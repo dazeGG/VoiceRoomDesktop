@@ -1,4 +1,13 @@
+html,
 body {
+  height: 100%;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
   -webkit-app-region: drag;
   app-region: drag;
 }
@@ -8,29 +17,75 @@ button {
   app-region: no-drag;
 }
 
+/* The bare strip under the system's close button (or traffic lights). */
+.update-strip {
+  flex: none;
+  height: var(--size-32);
+}
+
 .update-shell {
-  display: grid;
-  min-height: 100vh;
-  align-content: center;
-  justify-items: start;
-  gap: var(--space-12);
-  padding: var(--space-32);
-}
-
-.update-message {
-  max-width: 42ch;
-}
-
-#updateProgress {
-  justify-self: stretch;
-}
-
-.update-message.is-error {
-  color: var(--vr-danger);
-}
-
-.update-actions {
+  flex: 1;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  padding: var(--size-28) var(--space-40) var(--space-32);
+  text-align: center;
+}
+
+.update-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: var(--size-28);
+}
+
+.update-title {
+  margin: 0;
+  color: var(--vr-text);
+  font: 600 1.25rem/1.25 var(--font-ui);
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.update-text {
+  max-width: 300px;
+  margin: var(--space-8) 0 0;
+  color: var(--vr-text-2);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.update-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: var(--space-8);
+  width: 100%;
+  margin-top: auto;
+}
+
+.update-foot .ui-button {
+  width: 100%;
+}
+
+.update-percent {
+  margin-bottom: var(--space-8);
+  font: 500 1.75rem/1 var(--font-mono);
+}
+
+.update-versions {
+  color: var(--vr-text-muted);
+  font: 500 0.75rem/1.4 var(--font-mono);
+}
+
+.update-size {
+  color: var(--vr-text-2);
+}
+
+.update-percent[hidden],
+.update-versions[hidden] {
+  display: none;
 }

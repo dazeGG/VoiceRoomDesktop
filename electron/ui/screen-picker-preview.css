@@ -16,41 +16,59 @@ body {
   background: var(--vr-backdrop);
 }
 
-.screen-source-panel {
+/* The kit turns a dialog full-bleed below 600px; the picker stays a card. */
+.screen-picker-shell .screen-source-panel {
   width: min(100%, 1000px);
   height: min(100%, 720px);
   max-height: 100%;
+  border: calc(var(--space-2) / 2) solid var(--vr-line-strong);
+  border-radius: var(--radius-20);
+}
+
+.screen-source-heading {
+  align-items: center;
+  gap: var(--space-16);
+}
+
+.screen-source-heading .ui-dialog__titles {
+  padding-top: 0;
 }
 
 .screen-picker-body {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  gap: 0;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--vr-line-strong) transparent;
 }
 
-.screen-source-tabs {
-  align-self: flex-start;
-}
-
-#screenSourceTabpanel {
-  display: grid;
+.screen-source-tabpanel {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
 }
 
 .screen-source-options {
   display: grid;
-  min-height: 0;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-12);
   align-content: start;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: var(--space-4);
-  margin: calc(var(--space-4) * -1);
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--vr-line-strong) transparent;
+}
+
+.screen-source-options[data-kind="screen"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.screen-source-empty {
+  flex: 1;
+  align-content: center;
+}
+
+.screen-source-empty .ui-empty__text {
+  max-width: 45ch;
+  text-wrap: balance;
 }
 
 .screen-source-option {
@@ -166,60 +184,18 @@ body {
 
 .screen-source-footer {
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding-top: var(--space-16);
+  padding-bottom: var(--space-16);
 }
 
-.screen-source-summary {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  flex: 1;
+.screen-source-start {
+  margin-inline-start: auto;
 }
 
-.screen-source-summary-icon {
-  display: flex;
-  flex: none;
-  color: var(--vr-text-2);
-}
-
-.screen-source-summary-icon svg {
-  width: var(--icon-20);
-  height: var(--icon-20);
-}
-
-.screen-source-summary-text {
-  min-width: 0;
-}
-
-.screen-source-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  flex: none;
-}
-
-.screen-source-gear-wrap {
-  position: relative;
-}
-
-.screen-settings-popover {
-  position: absolute;
-  inset-inline-end: 0;
-  inset-block-end: calc(100% + var(--space-8));
-}
-
-.screen-settings-presets {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.screen-settings-presets .ui-choice > svg {
-  flex: none;
-  width: var(--icon-16);
-  height: var(--icon-16);
+/* Only the first sound choice carries the speaker. */
+.screen-sound-group [data-value="window"]:not([hidden]) ~ [data-value="all"] svg {
+  display: none;
 }
 
 @media (max-width: 860px) {
@@ -228,8 +204,30 @@ body {
   }
 }
 
-@media (max-width: 760px) {
-  .screen-source-options {
-    grid-template-columns: 1fr;
+@media (max-width: 560px) {
+  .screen-picker-shell {
+    padding: var(--space-8);
+  }
+
+  .screen-source-heading {
+    flex-wrap: wrap;
+    gap: var(--space-12);
+  }
+
+  .screen-source-heading .ui-dialog__titles {
+    flex-basis: calc(100% - var(--size-32) - var(--space-12));
+  }
+
+  .screen-source-heading .ui-segment {
+    order: 3;
+  }
+
+  .screen-source-options,
+  .screen-source-options[data-kind="screen"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .screen-source-start {
+    flex: 1 1 100%;
   }
 }

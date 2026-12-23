@@ -1,0 +1,66 @@
+/* The logo's cat mask as a status picture: see cat-mark.js. */
+.cat-mark {
+  display: block;
+  flex: none;
+  width: 112px;
+  height: 112px;
+}
+
+.cat-mark__head {
+  fill: var(--vr-surface-3-hover);
+}
+
+.cat-mark__level {
+  fill: var(--vr-accent);
+  transition: y 0.3s var(--ease-out);
+}
+
+.cat-mark__visor {
+  fill: var(--vr-bg);
+}
+
+.cat-mark__eyes {
+  fill: var(--vr-accent);
+}
+
+.cat-mark__crosses {
+  fill: none;
+  stroke: var(--vr-warning);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+}
+
+.cat-mark[data-kind='lost'] .cat-mark__crosses {
+  stroke: var(--vr-danger);
+}
+
+.cat-mark:not([data-kind='load'], [data-kind='install']) .cat-mark__level,
+.cat-mark:is([data-kind='error'], [data-kind='lost']) .cat-mark__eyes,
+.cat-mark:not([data-kind='error'], [data-kind='lost']) .cat-mark__crosses {
+  display: none;
+}
+
+.cat-mark[data-kind='scan'] .cat-mark__eyes {
+  animation: cat-mark-scan 2.4s ease-in-out infinite;
+}
+
+@keyframes cat-mark-scan {
+  0%,
+  100% {
+    transform: translateX(-7px);
+  }
+
+  50% {
+    transform: translateX(7px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-mark[data-kind='scan'] .cat-mark__eyes {
+    animation: none;
+  }
+
+  .cat-mark__level {
+    transition: none;
+  }
+}

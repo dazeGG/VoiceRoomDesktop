@@ -310,6 +310,9 @@ int32_t SyntheticAudioDevice::PlayoutIsAvailable(bool* available) {
 }
 
 int32_t SyntheticAudioDevice::InitPlayout() {
+#if defined(VOICEROOM_RECEIVE_TEST)
+  if (test_fail_reinit_ && test_playout_inits_++ > 0) return -1;
+#endif
   return 0;
 }
 

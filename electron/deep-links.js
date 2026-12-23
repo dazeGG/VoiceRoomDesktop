@@ -216,7 +216,7 @@ function createDeepLinkController({
       return;
     }
     Promise.resolve(dialog.showMessageBox(window, {
-      buttons: [t('followLink'), t('cancel')],
+      buttons: [t('followLink'), t('stay')],
       cancelId: 1,
       defaultId: 0,
       detail: t('linkDetail'),

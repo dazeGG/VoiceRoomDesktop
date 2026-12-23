@@ -73,6 +73,7 @@ class AudioDeviceController {
   void set_adm_playout_enabled(bool enabled) const;
   bool adm_playout_enabled() const;
   uint64_t receive_output_pulls(int64_t& last_pull_age_ms) const;
+  bool playout_started() const;
   void set_owner_processing(float gain, float threshold, int32_t mode) const;
   bool owner_input_healthy() const;
   bool set_owner_input(bool enabled, rust::Str guid) const;

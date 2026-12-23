@@ -98,3 +98,13 @@ test('only exact app-owned native main frames may read locale', () => {
   assert.throws(() => get({ senderFrame: frame, sender: { mainFrame: {} } }), /Untrusted/);
   assert.throws(() => f.handlers.get('locale:set')({ senderFrame: frame, sender: { mainFrame: frame } }, 'fr'), /Untrusted/);
 });
+
+test('tray, Dock and context menu texts exist in every language', () => {
+  const keys = ['open', 'quit', 'diagnostics', 'anonymousStatistics', 'openLogs', 'copySystem', 'restartUpdate', 'leave', 'leaveCall',
+    'noSuggestions', 'addDictionary', 'copyLink', 'copyImage', 'cut', 'copy', 'paste', 'selectAll'];
+  for (const language of ['ru', 'en', 'fr']) {
+    for (const key of keys) assert.ok(catalogs[language][key]?.trim(), `${language}:${key}`);
+    // The menus say "leave the call", the taskbar tooltip keeps the short word.
+    assert.notEqual(catalogs[language].leaveCall, catalogs[language].leave, language);
+  }
+});

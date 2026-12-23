@@ -5,72 +5,21 @@ const { describeCallControls, describeCallTooltip } = require('../call-controls'
 
 const CALL_ICONS_DIR = path.join(__dirname, '..', '..', 'assets', 'call');
 const TRAY_IN_CALL_ICON_PATH = path.join(CALL_ICONS_DIR, 'tray-in-call.png');
-const PERSONALIZE_REGISTRY_KEY = ['HKCU', 'Software', 'Microsoft', 'Windows', 'CurrentVersion', 'Themes', 'Personalize']
-  .join(String.fromCharCode(92));
 
-function parseSystemUsesLightTheme(output) {
-  const match = /SystemUsesLightTheme\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(String(output || ''));
-  return match ? Number.parseInt(match[1], 16) !== 0 : null;
-}
+// The tiles carry their own colours (green on, red off, solid red leave), so
+// one set of images suits a light and a dark taskbar. Windows shows them at 16px
+// times the display scale; Electron hands it one bitmap, so pick the exact size.
+const CALL_ICON_SIZES = Object.freeze([16, 20, 24, 28, 32, 40, 48]);
 
-/**
- * The thumbnail toolbar sits on the taskbar flyout, which follows the Windows
- * system (taskbar) theme rather than the app theme Electron reports. The
- * registry is read in the background at creation and after each theme change;
- * until then, or when it fails, the taskbar counts as dark (the Windows default).
- */
-function createWindowsTaskbarThemeReader({ execFile, log = console }) {
-  const listeners = new Set();
-  let dark = true;
-  let reading = false;
-  let rereadQueued = false;
-
-  function refresh() {
-    if (reading) {
-      rereadQueued = true;
-      return;
-    }
-    reading = true;
-    execFile('reg', ['query', PERSONALIZE_REGISTRY_KEY, '/v', 'SystemUsesLightTheme'], {
-      encoding: 'utf8',
-      timeout: 2000,
-      windowsHide: true
-    }, (error, stdout) => {
-      reading = false;
-      if (error) log.warn?.('Failed to read the taskbar theme:', error?.message || error);
-      const next = error ? true : parseSystemUsesLightTheme(stdout) !== true;
-      const changed = next !== dark;
-      dark = next;
-      if (changed) {
-        for (const listener of listeners) listener();
-      }
-      if (rereadQueued) {
-        rereadQueued = false;
-        refresh();
-      }
-    });
-  }
-
-  refresh();
-  return {
-    invalidate: refresh,
-    isDark: () => dark,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    }
-  };
-}
-
-// Glyph colour is picked for contrast with the shell theme: light glyphs on a
-// dark taskbar flyout, dark glyphs on a light one.
-function resolveCallIconPath(icon, { dark = true, iconsDir = CALL_ICONS_DIR } = {}) {
-  return path.join(iconsDir, `${icon}-${dark ? 'light' : 'dark'}.png`);
+function resolveCallIconPath(icon, { iconsDir = CALL_ICONS_DIR, scaleFactor = 1 } = {}) {
+  const wanted = Math.round(16 * scaleFactor);
+  const size = CALL_ICON_SIZES.find((candidate) => candidate >= wanted) ?? CALL_ICON_SIZES.at(-1);
+  return path.join(iconsDir, `${icon}-${size}.png`);
 }
 
 function buildCallMenuItems(state, dispatch) {
-  return describeCallControls(state).map(({ action, label }) => ({
-    label,
+  return describeCallControls(state).map(({ action, label, menuLabel }) => ({
+    label: menuLabel || label,
     click: () => dispatch(action)
   }));
 }
@@ -78,6 +27,8 @@ function buildCallMenuItems(state, dispatch) {
 function buildThumbarButtons(state, { dispatch, loadIcon }) {
   return describeCallControls(state).map(({ action, icon, label }) => ({
     click: () => dispatch(action),
+    // The tile is the button: no extra Windows button chrome around it.
+    flags: ['nobackground'],
     icon: loadIcon(icon),
     tooltip: label
   }));
@@ -91,14 +42,11 @@ function createCallSurfaces({
   app,
   Menu,
   nativeImage,
-  nativeTheme,
   platform = process.platform,
-  taskbarTheme = {
-    invalidate() {},
-    isDark: () => nativeTheme?.shouldUseDarkColors !== false
-  },
   windowLifecycle,
   dispatch,
+  // The scale of the display the taskbar is on.
+  getScaleFactor = () => 1,
   log = console
 }) {
   const windowsWithShowListener = new WeakSet();
@@ -106,7 +54,7 @@ function createCallSurfaces({
   let currentState = null;
 
   function loadIcon(icon) {
-    const iconPath = resolveCallIconPath(icon, { dark: taskbarTheme.isDark() });
+    const iconPath = resolveCallIconPath(icon, { scaleFactor: getScaleFactor() || 1 });
     if (!iconCache.has(iconPath)) iconCache.set(iconPath, nativeImage.createFromPath(iconPath));
     return iconCache.get(iconPath);
   }
@@ -143,16 +91,6 @@ function createCallSurfaces({
     }
   }
 
-  function reapplyThumbar() {
-    if (platform === 'win32' && currentState?.active) applyThumbar(windowLifecycle.getMainWindow());
-  }
-
-  nativeTheme?.on?.('updated', () => {
-    taskbarTheme.invalidate();
-    reapplyThumbar();
-  });
-  taskbarTheme.subscribe?.(reapplyThumbar);
-
   return {
     apply,
     attachWindow: (window) => {
@@ -162,13 +100,11 @@ function createCallSurfaces({
 }
 
 module.exports = {
+  CALL_ICON_SIZES,
   CALL_ICONS_DIR,
-  PERSONALIZE_REGISTRY_KEY,
   TRAY_IN_CALL_ICON_PATH,
   buildCallMenuItems,
   buildThumbarButtons,
   createCallSurfaces,
-  createWindowsTaskbarThemeReader,
-  parseSystemUsesLightTheme,
   resolveCallIconPath
 };

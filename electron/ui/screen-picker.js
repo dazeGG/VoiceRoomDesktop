@@ -3,24 +3,23 @@
 const t = window.voiceRoomI18n.t;
 
 const elements = {
-  appAudioRow: document.querySelector('#screenAppAudioRow'),
-  appAudioToggle: document.querySelector('#screenAppAudioToggle'),
-  audioToggle: document.querySelector('#screenAudioToggle'),
   closeButton: document.querySelector('#screenSourceClose'),
-  gearButton: document.querySelector('#screenSettingsGear'),
-  modeGames: document.querySelector('#screenModeGames'),
-  modeText: document.querySelector('#screenModeText'),
+  empty: document.querySelector('#screenSourceEmpty'),
+  emptyAction: document.querySelector('#screenSourceEmptyAction'),
+  emptyText: document.querySelector('#screenSourceEmptyText'),
+  emptyTitle: document.querySelector('#screenSourceEmptyTitle'),
+  modeGroup: document.querySelector('#screenModeGroup'),
   options: document.querySelector('#screenSourceOptions'),
-  resToggle: document.querySelector('#screenResToggle'),
+  qualityGroup: document.querySelector('#screenQualityGroup'),
   screensTab: document.querySelector('#screenSourceScreensTab'),
-  settingsPopover: document.querySelector('#screenSettingsPopover'),
+  soundGroup: document.querySelector('#screenSoundGroup'),
   startButton: document.querySelector('#screenSourceStart'),
-  summaryDetail: document.querySelector('#screenSummaryDetail'),
-  summaryName: document.querySelector('#screenSummaryName'),
-  tablist: document.querySelector('.screen-source-tabs'),
   tabpanel: document.querySelector('#screenSourceTabpanel'),
+  tabs: document.querySelector('#screenSourceTabs'),
   windowsTab: document.querySelector('#screenSourceWindowsTab')
 };
+
+const ARROW_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
 
 const sourceButtons = new Map();
 let cachedGridColumnCount = 1;
@@ -40,11 +39,18 @@ const fallbackState = {
 
 const state = {
   appAudioSupported: false,
+  // The chosen window was closed before start; shown instead of the list.
+  gone: false,
   mode: 'games',       // 'games' (30fps) | 'text' (5fps)
+  // "No sound" is shared by both tabs; the other choices are kept per tab.
+  muted: false,
   qualityId: 'balanced', // 'balanced' (SD/720p) | 'high' (HD/1080p)
   selectedSourceId: '',
+  soundByType: { screen: 'all', window: 'all' },
   sourceType: 'screen',
-  sources: []
+  sources: [],
+  startFailed: false,
+  submitting: false
 };
 
 init().catch((error) => {
@@ -62,6 +68,8 @@ function assertPickerElements() {
 function showInitError(error) {
   console.error(error);
   if (elements.options) {
+    elements.options.hidden = false;
+    if (elements.empty) elements.empty.hidden = true;
     elements.options.textContent = t('pickerError');
     elements.options.setAttribute('role', 'alert');
   }
@@ -72,77 +80,32 @@ async function init() {
   assertPickerElements();
 
   const pickerState = await getPickerState();
-  state.sources = pickerState.sources || [];
   state.appAudioSupported = pickerState.appAudioSupported === true;
   state.qualityId = pickerState.defaultQualityId === 'high' ? 'high' : 'balanced';
   state.mode = pickerState.defaultFpsId === '5' ? 'text' : 'games';
-  setChecked(elements.audioToggle, pickerState.defaultStreamAudioEnabled !== false);
+  state.muted = pickerState.defaultStreamAudioEnabled === false;
+  state.soundByType = { screen: 'all', window: state.appAudioSupported ? 'window' : 'all' };
+  state.sources = pickerState.sources || [];
+  state.sourceType = state.sources.some((source) => source.type === 'screen') ? 'screen' : 'window';
+  state.selectedSourceId = firstSourceId(state.sourceType);
 
-  const hasScreen = state.sources.some((source) => source.type === 'screen');
-  state.sourceType = hasScreen ? 'screen' : 'window';
-  state.selectedSourceId = state.sources.find((source) => source.type === state.sourceType)?.id || state.sources[0]?.id || '';
+  bindSegment(elements.tabs, setSourceType);
+  bindSegment(elements.modeGroup, setMode);
+  bindSegment(elements.qualityGroup, setQuality);
+  bindSegment(elements.soundGroup, setSound);
 
-  elements.screensTab.addEventListener('click', () => setSourceType('screen'));
-  elements.windowsTab.addEventListener('click', () => setSourceType('window'));
   elements.closeButton.addEventListener('click', cancelPicker);
   elements.startButton.addEventListener('click', submitSelection);
-  elements.gearButton.addEventListener('click', togglePopover);
-  elements.modeGames.addEventListener('click', () => setMode('games'));
-  elements.modeText.addEventListener('click', () => setMode('text'));
-  bindChecked(elements.audioToggle);
-  bindChecked(elements.appAudioToggle);
-
-  elements.resToggle.addEventListener('click', (event) => {
-    const preset = event.target?.dataset?.qualityPreset;
-    if (!preset) return;
-    state.qualityId = preset === 'hd' ? 'high' : 'balanced';
-    refreshResToggle();
-    updateSummary();
-  });
-
-  elements.resToggle.addEventListener('keydown', (event) => {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-    event.preventDefault();
-    state.qualityId = state.qualityId === 'high' ? 'balanced' : 'high';
-    refreshResToggle();
-    updateSummary();
-    const preset = state.qualityId === 'high' ? 'hd' : 'sd';
-    elements.resToggle.querySelector(`[data-quality-preset="${preset}"]`)?.focus();
-  });
-
+  elements.emptyAction.addEventListener('click', runEmptyAction);
   elements.options.addEventListener('keydown', handleSourceGridKeydown);
-  elements.tablist.addEventListener('keydown', handleTablistKeydown);
-  elements.settingsPopover.addEventListener('keydown', handleModeKeydown);
 
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      if (!elements.settingsPopover.hidden) {
-        closePopover();
-      } else {
-        cancelPicker();
-      }
-    }
-    if (event.key === 'Enter' && state.selectedSourceId) submitSelection();
-  });
-
+  document.addEventListener('keydown', handleDocumentKeydown);
   document.addEventListener('pointerdown', (event) => {
-    if (event.target?.classList?.contains('screen-picker-shell')) {
-      cancelPicker();
-      return;
-    }
-    if (elements.settingsPopover.hidden) return;
-    const wrap = elements.settingsPopover.closest('.screen-source-gear-wrap');
-    if (!wrap?.contains(event.target)) closePopover();
+    if (event.target?.classList?.contains('screen-picker-shell')) cancelPicker();
   });
-
   window.addEventListener('resize', updateGridColumnCount);
 
-  refreshTabs();
-  refreshResToggle();
-  refreshModePresets();
-  renderSources();
-  updateGridColumnCount();
-  updateSummary();
+  render();
 }
 
 async function getPickerState() {
@@ -150,120 +113,175 @@ async function getPickerState() {
   return window.voiceRoomScreenPicker.getState();
 }
 
+// Segments (tabs and radio groups) with a roving tabindex: one stop for Tab,
+// arrows move the choice.
+function segmentItems(group) {
+  return [...group.querySelectorAll('button')];
+}
+
+function bindSegment(group, onChange) {
+  const isTabs = group.getAttribute('role') === 'tablist';
+  for (const item of segmentItems(group)) {
+    item.addEventListener('click', () => onChange(item.dataset.value));
+  }
+
+  group.addEventListener('keydown', (event) => {
+    const keys = isTabs ? ['ArrowLeft', 'ArrowRight'] : ARROW_KEYS;
+    if (!keys.includes(event.key) && event.key !== 'Home' && event.key !== 'End') return;
+
+    const items = segmentItems(group).filter((item) => !item.hidden && !item.disabled);
+    const index = items.indexOf(event.target);
+    if (index === -1) return;
+
+    let next = index;
+    if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length;
+    else next = (index + 1) % items.length;
+
+    event.preventDefault();
+    onChange(items[next].dataset.value);
+    items[next].focus();
+  });
+}
+
+function setSegmentValue(group, value) {
+  const isTabs = group.getAttribute('role') === 'tablist';
+  for (const item of segmentItems(group)) {
+    const selected = item.dataset.value === value;
+    item.setAttribute(isTabs ? 'aria-selected' : 'aria-checked', String(selected));
+    item.tabIndex = selected ? 0 : -1;
+  }
+}
+
+function firstSourceId(type) {
+  return state.sources.find((source) => source.type === type)?.id || '';
+}
+
 function setSourceType(type) {
   if (state.sourceType === type) return;
   state.sourceType = type;
-  state.selectedSourceId = state.sources.find((source) => source.type === type)?.id || '';
-  refreshTabs();
-  renderSources();
-  updateSummary();
+  state.gone = false;
+  state.selectedSourceId = firstSourceId(type);
+  render();
 }
 
 function setMode(mode) {
-  state.mode = mode;
-  refreshModePresets();
-  refreshResToggle();
-  updateSummary();
+  state.mode = mode === 'text' ? 'text' : 'games';
+  refreshFooter();
 }
 
-function togglePopover() {
-  if (elements.settingsPopover.hidden) {
-    openPopover();
+function setQuality(qualityId) {
+  state.qualityId = qualityId === 'high' ? 'high' : 'balanced';
+  refreshFooter();
+}
+
+function setSound(sound) {
+  if (sound === 'none') {
+    state.muted = true;
   } else {
-    closePopover();
+    state.muted = false;
+    state.soundByType[state.sourceType] = sound;
   }
+  refreshFooter();
 }
 
-function openPopover() {
-  elements.settingsPopover.hidden = false;
-  elements.gearButton.setAttribute('aria-pressed', 'true');
+// What the footer shows for the open tab. Window sound exists only for a window
+// share on a platform that can capture one app.
+function currentSound() {
+  if (state.muted) return 'none';
+  if (state.sourceType === 'window' && state.appAudioSupported && state.soundByType.window === 'window') return 'window';
+  return 'all';
 }
 
-function closePopover() {
-  elements.settingsPopover.hidden = true;
-  elements.gearButton.setAttribute('aria-pressed', 'false');
+function refreshFooter() {
+  setSegmentValue(elements.modeGroup, state.mode);
+  setSegmentValue(elements.qualityGroup, state.qualityId);
+  // Sharp mode keeps the source resolution, so the quality choice does not apply.
+  elements.qualityGroup.hidden = state.mode === 'text';
+
+  const windowSound = elements.soundGroup.querySelector('[data-value="window"]');
+  if (windowSound) windowSound.hidden = !(state.sourceType === 'window' && state.appAudioSupported);
+  setSegmentValue(elements.soundGroup, currentSound());
 }
 
 function refreshTabs() {
-  const isScreen = state.sourceType === 'screen';
-  elements.screensTab.setAttribute('aria-selected', String(isScreen));
-  elements.windowsTab.setAttribute('aria-selected', String(!isScreen));
-  elements.screensTab.tabIndex = isScreen ? 0 : -1;
-  elements.windowsTab.tabIndex = isScreen ? -1 : 0;
-  elements.tabpanel.setAttribute('aria-labelledby', isScreen ? 'screenSourceScreensTab' : 'screenSourceWindowsTab');
-  elements.screensTab.disabled = !state.sources.some((source) => source.type === 'screen');
-  elements.windowsTab.disabled = !state.sources.some((source) => source.type === 'window');
+  setSegmentValue(elements.tabs, state.sourceType);
+  elements.tabpanel.setAttribute('aria-labelledby', state.sourceType === 'screen' ? 'screenSourceScreensTab' : 'screenSourceWindowsTab');
+  elements.screensTab.disabled = !hasSources('screen');
 }
 
-function refreshResToggle() {
-  const isTextMode = state.mode === 'text';
-  elements.resToggle.hidden = isTextMode;
-  elements.resToggle.setAttribute('aria-hidden', String(isTextMode));
+function hasSources(type) {
+  return state.sources.some((source) => source.type === type);
+}
 
-  const isHd = state.qualityId === 'high';
-  for (const button of elements.resToggle.querySelectorAll('button')) {
-    const isHdBtn = button.dataset.qualityPreset === 'hd';
-    const selected = isHd === isHdBtn;
-    button.setAttribute('aria-pressed', String(selected));
-    button.setAttribute('aria-checked', String(selected));
-    button.tabIndex = selected ? 0 : -1;
+function render() {
+  if (state.sourceType === 'screen' && !hasSources('screen')) {
+    state.sourceType = 'window';
+    state.selectedSourceId = firstSourceId('window');
   }
+
+  refreshTabs();
+  refreshFooter();
+  renderSources();
+  renderEmptyState();
+  updateStartButton();
 }
 
-function refreshModePresets() {
-  const games = state.mode === 'games';
-  elements.modeGames.setAttribute('aria-pressed', String(games));
-  elements.modeText.setAttribute('aria-pressed', String(!games));
-  elements.modeGames.setAttribute('aria-checked', String(games));
-  elements.modeText.setAttribute('aria-checked', String(!games));
-  elements.modeGames.tabIndex = games ? 0 : -1;
-  elements.modeText.tabIndex = games ? -1 : 0;
+// Without anything to pick, or when the chosen window has just closed, the list
+// gives way to a message with the one action that helps.
+function getEmptyKind() {
+  if (state.gone) return 'gone';
+  if (!getVisibleSources().length) return 'empty';
+  return '';
+}
 
-  const gamesDot = elements.modeGames.querySelector('.screen-settings-dot');
-  const textRadio = elements.modeText.querySelector('.screen-settings-radio');
-  if (!textRadio) return;
+function renderEmptyState() {
+  const kind = getEmptyKind();
+  elements.options.hidden = kind !== '';
+  elements.empty.hidden = kind === '';
+  if (!kind) return;
 
-  if (state.mode === 'games') {
-    if (!gamesDot) {
-      const dot = document.createElement('span');
-      dot.className = 'screen-settings-dot';
-      elements.modeGames.querySelector('.screen-settings-radio').append(dot);
-    }
-    textRadio.replaceChildren();
-  } else {
-    if (gamesDot) gamesDot.remove();
-    if (!textRadio.querySelector('.screen-settings-dot')) {
-      const dot = document.createElement('span');
-      dot.className = 'screen-settings-dot';
-      textRadio.append(dot);
-    }
+  const gone = kind === 'gone';
+  elements.empty.dataset.kind = kind;
+  elements.emptyTitle.textContent = t(gone ? 'sourceClosedTitle' : 'noWindowsTitle');
+  elements.emptyText.textContent = t(gone ? 'sourceClosedText' : 'noWindowsText');
+  elements.emptyAction.textContent = t(gone ? 'refreshList' : 'showScreen');
+  elements.emptyAction.hidden = !gone && !hasSources('screen');
+}
+
+function runEmptyAction() {
+  if (elements.empty.dataset.kind === 'gone') {
+    refreshSources();
+    return;
   }
+  setSourceType('screen');
+  elements.screensTab.focus();
 }
 
-function handleModeKeydown(event) {
-  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-  if (event.target !== elements.modeGames && event.target !== elements.modeText) return;
-  event.preventDefault();
-  const next = state.mode === 'games' ? 'text' : 'games';
-  setMode(next);
-  (next === 'games' ? elements.modeGames : elements.modeText).focus();
-}
-
-function handleTablistKeydown(event) {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-
-  const nextType = state.sourceType === 'screen' ? 'window' : 'screen';
-  const nextTab = nextType === 'screen' ? elements.screensTab : elements.windowsTab;
-  if (nextTab.disabled) return;
-
-  event.preventDefault();
-  setSourceType(nextType);
-  nextTab.focus();
+async function refreshSources() {
+  if (!window.voiceRoomScreenPicker?.refresh) return;
+  elements.emptyAction.disabled = true;
+  try {
+    const next = await window.voiceRoomScreenPicker.refresh();
+    state.sources = next?.sources || [];
+    state.gone = false;
+    if (!state.sources.some((source) => source.id === state.selectedSourceId && source.type === state.sourceType)) {
+      state.selectedSourceId = firstSourceId(state.sourceType);
+    }
+  } catch (error) {
+    console.error('Picker refresh failed:', error);
+  } finally {
+    elements.emptyAction.disabled = false;
+  }
+  render();
+  sourceButtons.get(state.selectedSourceId)?.focus();
 }
 
 function renderSources() {
   const sources = getVisibleSources();
   const nextIds = new Set(sources.map((source) => source.id));
+  elements.options.dataset.kind = state.sourceType;
 
   for (const [sourceId, button] of sourceButtons) {
     if (nextIds.has(sourceId)) continue;
@@ -271,15 +289,21 @@ function renderSources() {
     sourceButtons.delete(sourceId);
   }
 
+  const buttons = [];
   for (const source of sources) {
     let button = sourceButtons.get(source.id);
     if (!button) {
       button = createSourceButton(source);
       sourceButtons.set(source.id, button);
-      elements.options.append(button);
     } else {
       syncSourceButton(button, source);
     }
+    buttons.push(button);
+  }
+
+  const current = elements.options.children;
+  if (current.length !== buttons.length || buttons.some((button, index) => current[index] !== button)) {
+    elements.options.replaceChildren(...buttons);
   }
 
   updateSourceSelection();
@@ -304,7 +328,6 @@ function selectSource(sourceId, { focus = false } = {}) {
 
   state.selectedSourceId = sourceId;
   updateSourceSelection();
-  updateSummary();
 
   if (focus) {
     sourceButtons.get(sourceId)?.focus();
@@ -314,68 +337,18 @@ function selectSource(sourceId, { focus = false } = {}) {
 function updateSourceSelection() {
   for (const [sourceId, button] of sourceButtons) {
     const selected = sourceId === state.selectedSourceId;
-    button.setAttribute('aria-pressed', String(selected));
     button.setAttribute('aria-checked', String(selected));
     button.tabIndex = selected ? 0 : -1;
   }
 
-  elements.startButton.disabled = !state.selectedSourceId;
+  updateStartButton();
 }
 
-// A window share can carry only that app's sound; a screen share always carries
-// everything except VoiceRoom.
-function isSwitch(control) {
-  return control.getAttribute('role') === 'switch';
-}
-
-function isChecked(control) {
-  if (isSwitch(control)) return control.getAttribute('aria-checked') === 'true';
-  return control.checked === true;
-}
-
-function setChecked(control, value) {
-  const checked = Boolean(value);
-  if (isSwitch(control)) {
-    control.setAttribute('aria-checked', String(checked));
-    return;
-  }
-  control.checked = checked;
-}
-
-function bindChecked(control) {
-  if (isSwitch(control)) {
-    control.addEventListener('click', () => {
-      setChecked(control, !isChecked(control));
-      updateSummary();
-    });
-    return;
-  }
-  control.addEventListener('change', updateSummary);
-}
-
-function canChooseAppAudio() {
-  return state.appAudioSupported && state.sourceType === 'window' && isChecked(elements.audioToggle);
-}
-
-function isAppAudioOnly() {
-  return canChooseAppAudio() && isChecked(elements.appAudioToggle);
-}
-
-function updateSummary() {
-  const source = state.sources.find((s) => s.id === state.selectedSourceId);
-  const fpsLabel = t('fps', { count: state.mode === 'text' ? 5 : 30 });
-  elements.appAudioRow.hidden = !canChooseAppAudio();
-  const audioLabel = !isChecked(elements.audioToggle) ? '' : isAppAudioOnly() ? t('windowAudioDetail') : t('audioDetail');
-
-  elements.summaryName.textContent = source?.name ?? t('notSelected');
-  if (state.mode === 'text') {
-    elements.summaryDetail.textContent = `${t('sourceDetail')} · ${fpsLabel}${audioLabel}`;
-    return;
-  }
-
-  const qualityLabel = state.qualityId === 'high' ? '1080p' : '720p';
-  const resLabel = state.qualityId === 'high' ? 'HD' : 'SD';
-  elements.summaryDetail.textContent = `${resLabel} · ${qualityLabel} · ${fpsLabel}${audioLabel}`;
+function updateStartButton() {
+  elements.startButton.disabled = !state.selectedSourceId
+    || state.gone
+    || state.submitting
+    || state.startFailed;
 }
 
 function createSourceButton(source) {
@@ -392,6 +365,7 @@ function createSourceButton(source) {
 function syncSourceButton(button, source) {
   button.dataset.sourceId = source.id;
   button.setAttribute('aria-label', source.name);
+  button.setAttribute('title', source.name);
 
   let preview = button.querySelector('.screen-source-preview');
   if (!preview) {
@@ -481,7 +455,7 @@ function getGridColumnCount() {
 
 function handleSourceGridKeydown(event) {
   const buttons = getVisibleSourceButtons();
-  const currentIndex = buttons.indexOf(document.activeElement);
+  const currentIndex = buttons.indexOf(event.target);
   if (currentIndex === -1) return;
 
   const columnCount = getGridColumnCount();
@@ -515,6 +489,21 @@ function handleSourceGridKeydown(event) {
 
   event.preventDefault();
   selectSource(nextButton.dataset.sourceId, { focus: true });
+}
+
+function handleDocumentKeydown(event) {
+  if (event.key === 'Escape') {
+    cancelPicker();
+    return;
+  }
+  if (event.key !== 'Enter' || event.repeat) return;
+
+  // A focused button handles Enter itself (and starts only if it is Start); only
+  // a source card, which Enter would merely re-select, starts the share.
+  const isCard = Boolean(event.target?.dataset?.sourceId);
+  if (event.target?.tagName === 'BUTTON' && !isCard) return;
+  if (isCard) event.preventDefault();
+  submitSelection();
 }
 
 function getFallbackPreviewClass(source) {
@@ -551,21 +540,42 @@ function createPreviewSpan(className = '') {
   return span;
 }
 
-function submitSelection() {
-  const fpsId = state.mode === 'text' ? '5' : '30';
-  const qualityId = state.mode === 'text' ? 'source' : state.qualityId;
-  const selection = {
-    appAudioOnly: isAppAudioOnly(),
-    fpsId,
-    qualityId,
-    sourceId: state.selectedSourceId,
-    streamAudioEnabled: elements.audioToggle.checked
-  };
+async function submitSelection() {
+  if (!state.selectedSourceId || state.gone || state.submitting || state.startFailed) return;
   if (!window.voiceRoomScreenPicker?.select) return;
-  window.voiceRoomScreenPicker.select(selection).catch((error) => {
+
+  const sound = currentSound();
+  const selection = {
+    appAudioOnly: sound === 'window',
+    fpsId: state.mode === 'text' ? '5' : '30',
+    qualityId: state.mode === 'text' ? 'source' : state.qualityId,
+    sourceId: state.selectedSourceId,
+    // Always a boolean: the main process reads a missing value as "sound on".
+    streamAudioEnabled: sound !== 'none'
+  };
+
+  state.submitting = true;
+  updateStartButton();
+  try {
+    const result = await window.voiceRoomScreenPicker.select(selection);
+    if (result?.ok === false && result.reason === 'source-gone') {
+      state.gone = true;
+      state.submitting = false;
+      render();
+      if (!elements.emptyAction.hidden) elements.emptyAction.focus();
+      return;
+    }
+    // On success the main process closes this window; keep Start off until then.
+    if (result?.ok === true) return;
+  } catch (error) {
     console.error('Picker submit failed:', error);
-    elements.startButton.disabled = true;
-  });
+    state.startFailed = true;
+    state.submitting = false;
+    updateStartButton();
+    return;
+  }
+  state.submitting = false;
+  updateStartButton();
 }
 
 function cancelPicker() {
@@ -585,5 +595,5 @@ window.voiceRoomI18n.subscribe(() => {
       if (image) image.alt = t('preview', { name: source.name });
     }
   }
-  if (state.sources.length) updateSummary();
+  if (state.sources.length) renderEmptyState();
 });

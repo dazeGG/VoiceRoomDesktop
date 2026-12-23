@@ -11,24 +11,23 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
+const { voiceFixtureOptions } = require('./fixtures/voice-fixture-options');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createNativeVoiceIpc } = require('../electron/native/voice-ipc');
 const { VoiceSession } = require('../electron/native/voice');
-const { childProcess, jwt, startLiveKit, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
+const { childProcess, freezer, jwt, startLiveKit, LOOPBACK_ICE_ARG } = require('./fixtures/native-voice-livekit');
 
 const livekit = process.env.VR_VOICE_TEST_LIVEKIT;
 const webRepo = process.env.VR_VOICE_TEST_WEB;
 
-test('an output outage restores an active Chromium microphone playback element with decoded audio within two seconds', {
-  skip: !(livekit && webRepo) && 'set VR_VOICE_TEST_LIVEKIT and VR_VOICE_TEST_WEB for the cross-repo receive fixture',
-  timeout: 50000
-}, async (t) => {
+/** Chromium running the web receive service, against the real helper and a local server. */
+async function receiveScenario(t, port) {
   const request = createRequire(path.resolve(webRepo, 'package.json'));
   const { chromium } = request('playwright');
   const app = await request('esbuild').build({
     stdin: { contents: readFileSync(path.join(__dirname, 'fixtures/native-voice-browser-receive.mjs'), 'utf8'),
       resolveDir: webRepo }, bundle: true, write: false, platform: 'browser', format: 'iife',
-    define: { 'process.env.NODE_ENV': '"production"' }
+    ...voiceFixtureOptions(webRepo)
   });
   const gateWorklet = readFileSync(path.join(webRepo, 'packages/call/assets/audio-gate.worklet.js'));
   const site = createServer((req, res) => {
@@ -40,7 +39,6 @@ test('an output outage restores an active Chromium microphone playback element w
   await once(site, 'listening');
   t.after(() => { site.closeAllConnections(); site.close(); });
   const origin = 'http://127.0.0.1:' + site.address().port;
-  const port = 19084;
   const url = 'ws://127.0.0.1:' + port;
   const server = startLiveKit(t, livekit, port);
   const started = performance.now();
@@ -120,7 +118,7 @@ test('an output outage restores an active Chromium microphone playback element w
       expiresAt: Date.now() + 120000, ttlSeconds: 120, token: jwt(room, identity + '#voice.fixture', false),
       url: 'wss://receive.example' }
   });
-  try {
+  const activate = async () => {
     await page.waitForFunction(() => window.receiveFixture.sample(), undefined, { timeout: 8000 });
     await page.evaluate(() => window.receiveFixture.activate());
     await page.waitForFunction(() => window.receiveFixture.nativeActive(), undefined, { timeout: 9000 });
@@ -130,6 +128,23 @@ test('an output outage restores an active Chromium microphone playback element w
       assert.ok(performance.now() < deadline, 'native render callbacks never advanced');
       await delay(20);
     }
+  };
+  const close = async () => {
+    if (errors.length) t.diagnostic(errors.join('\n'));
+    await page.evaluate(() => window.receiveFixture.close()).catch(() => {});
+  };
+  return { activate, close, endpoints, errors, page, server };
+}
+
+const skip = !(livekit && webRepo) && 'set VR_VOICE_TEST_LIVEKIT and VR_VOICE_TEST_WEB for the cross-repo receive fixture';
+
+test('an output outage restores an active Chromium microphone playback element with decoded audio within two seconds', {
+  skip,
+  timeout: 50000
+}, async (t) => {
+  const { activate, close, endpoints, errors, page } = await receiveScenario(t, 19084);
+  try {
+    await activate();
     writeFileSync(endpoints + '.next', '[]');
     renameSync(endpoints + '.next', endpoints);
     const result = await page.waitForFunction(() => {
@@ -141,8 +156,33 @@ test('an output outage restores an active Chromium microphone playback element w
     assert.equal((await page.evaluate(() => window.receiveFixture.telemetry())).fallback, 'unsupported_output');
     t.diagnostic('Effective-output loss to decoded Chromium playback: ' + Math.round(elapsed) + ' ms');
   } finally {
-    if (errors.length) t.diagnostic(errors.join('\n'));
-    await page.evaluate(() => window.receiveFixture.close()).catch(() => {});
+    await close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+// The order a real cut arrives in: packets stop at once while WebRTC goes on
+// producing concealment samples, the helper reports `reconnecting` about 15 s
+// later, and only then, about 6 s on, do the samples stop as well.
+test('a real media and signal outage falls back as a lost transport and Chromium plays again after it', {
+  skip: skip || (process.platform !== 'win32' && 'suspends the server with the Windows kernel'),
+  timeout: 100000
+}, async (t) => {
+  const { activate, close, errors, page, server } = await receiveScenario(t, 19088);
+  const network = await freezer(t, server.pid);
+  try {
+    await activate();
+    await network.freeze();
+    const frozen = performance.now();
+    await page.waitForFunction(() => window.receiveFixture.telemetry()?.fallback, undefined, { timeout: 35000 });
+    t.diagnostic('Outage to fallback: ' + Math.round(performance.now() - frozen) + ' ms');
+    assert.equal((await page.evaluate(() => window.receiveFixture.telemetry())).fallback, 'transport_disconnected');
+    await page.waitForFunction(() => !window.receiveFixture.nativeActive(), undefined, { timeout: 2000 });
+    await network.thaw();
+    await page.waitForFunction(() => window.receiveFixture.sample(), undefined, { timeout: 25000, polling: 100 });
+  } finally {
+    await network.thaw();
+    await close();
   }
   assert.deepEqual(errors, []);
 });

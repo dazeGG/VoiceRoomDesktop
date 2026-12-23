@@ -2,20 +2,26 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'self'; script-src 'self'; img-src 'none'; font-src 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>VoiceRoom</title>
+    <script src="./theme.js"></script>
     <link rel="stylesheet" href="./kit/voiceroom-kit.css">
+    <link rel="stylesheet" href="./cat-mark.css">
     <link rel="stylesheet" href="./renderer-recovery.css">
   </head>
   <body>
     <main class="recovery-shell">
-      <p class="eyebrow">VoiceRoom</p>
-      <h1 class="ui-dialog__title" data-i18n="connectionTitle">Нет связи с сервером</h1>
-      <p class="recovery-message ui-empty__text" data-i18n="connectionMessage">Не удаётся подключиться к VoiceRoom. Проверьте интернет. Приложение само откроется, когда связь появится.</p>
-      <button class="ui-button ui-button--primary ui-button--size-md" id="recoveryReload" data-i18n="checkNow" type="button">Проверить сейчас</button>
+      <span data-cat-mark="lost" id="recoveryMark"></span>
+      <h1 class="recovery-title" data-i18n="connectionTitle">Нет связи с VoiceRoom</h1>
+      <p class="recovery-message" data-i18n="connectionMessage">Проверьте интернет. Когда связь появится, приложение откроется само.</p>
+      <div class="recovery-actions">
+        <button class="ui-button ui-button--primary" id="recoveryReload" data-busy-label="checkingNow" data-busy-mark="scan" data-i18n="checkNow" type="button">Проверить сейчас</button>
+      </div>
     </main>
     <script src="../localization/catalog.js"></script>
     <script src="./localization.js"></script>
+    <script src="./cat-mark.js"></script>
     <script src="./renderer-recovery.js"></script>
   </body>
 </html>

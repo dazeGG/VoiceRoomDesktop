@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
 const {
   checkSiteAvailability,
+  createCheckingState,
+  createDownloadingState,
+  createInstallingState,
   createSiteUnavailableState,
   createUpdateErrorState,
   isSiteAvailabilityStatus
@@ -83,6 +86,7 @@ describe('update gate site availability policy', () => {
     assert.deepEqual(createUpdateErrorState({ canProceed: false }), {
       blocked: false,
       canProceed: false,
+      currentVersion: null,
       message: 'Не удалось проверить или загрузить обновление. Проверяем доступ к VoiceRoom...',
       phase: 'update-error',
       progress: null
@@ -91,6 +95,7 @@ describe('update gate site availability policy', () => {
     assert.deepEqual(createUpdateErrorState(), {
       blocked: false,
       canProceed: true,
+      currentVersion: null,
       message: 'Не удалось проверить или загрузить обновление. Можно войти в приложение без обновления.',
       phase: 'update-error',
       progress: null
@@ -99,9 +104,45 @@ describe('update gate site availability policy', () => {
     assert.deepEqual(createSiteUnavailableState(), {
       blocked: true,
       canProceed: false,
+      currentVersion: null,
       message: 'Сайт VoiceRoom недоступен. Проверьте подключение к интернету.',
       phase: 'site-unavailable',
       progress: null
     });
+  });
+
+  it('carries the versions on every state of the window', () => {
+    assert.equal(createCheckingState({ currentVersion: '1.11.0' }).currentVersion, '1.11.0');
+    assert.equal(createUpdateErrorState({ currentVersion: '1.11.0' }).currentVersion, '1.11.0');
+    assert.equal(createSiteUnavailableState({ currentVersion: '1.11.0' }).currentVersion, '1.11.0');
+
+    const installing = createInstallingState({ currentVersion: '1.11.0', nextVersion: '1.12.0' });
+    assert.equal(installing.phase, 'installing');
+    assert.equal(installing.progress, 100);
+    assert.equal(installing.nextVersion, '1.12.0');
+  });
+
+  it('carries the download size in bytes and leaves out what is missing', () => {
+    const state = createDownloadingState({
+      currentVersion: '1.11.0',
+      nextVersion: '1.12.0',
+      percent: 41.6,
+      total: 91_400_000,
+      transferred: 38_100_000
+    });
+    assert.equal(state.phase, 'downloading');
+    assert.equal(state.progress, 42);
+    assert.equal(state.transferred, 38_100_000);
+    assert.equal(state.total, 91_400_000);
+    assert.equal(state.nextVersion, '1.12.0');
+
+    for (const sizes of [{}, { total: 0, transferred: 5 }, { total: 100 }, { transferred: 5 }, { total: NaN, transferred: NaN }]) {
+      const partial = createDownloadingState({ percent: NaN, ...sizes });
+      assert.equal(partial.total, null);
+      assert.equal(partial.transferred, null);
+      assert.equal(partial.progress, 0);
+      assert.equal(partial.nextVersion, null);
+      assert.equal(partial.currentVersion, null);
+    }
   });
 });

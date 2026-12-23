@@ -123,6 +123,20 @@ per frame to the available PCM headroom before the stock mixer combines
 streams. Gain zero keeps playout and receive counters running. Deafen
 closes platform playout and the SDK's synthetic playout keeps receiving.
 
+A poll that cannot list output endpoints is not an unplug. The helper keeps
+the open endpoint and the last list it read, routes deafen and device changes
+from that list, and tries again a second later. A dead output is still caught
+by the render-progress check below. A list that is read without the endpoint
+is an unplug and takes effect at once.
+
+The open microphone is polled the same way. While its list cannot be read, the
+helper keeps recording from the same endpoint without reopening it, only as
+long as the capture device reports recording and has delivered a buffer within
+three seconds. The fifth failed poll in a row, or capture that stops
+delivering, closes it and emits `input-unavailable`. A list without the chosen
+microphone, or without a default one when the default is followed, closes it
+at once.
+
 The helper qualifies a replacement endpoint while the current output
 continues rendering. It retries a still-listed failed selection at most
 every five seconds while a fallback is healthy. If no usable route remains,
@@ -142,6 +156,25 @@ track should render produces `output-not-rendering`. Reopening an endpoint
 resets its pull counter while retaining the deadline until a replacement
 actually completes a pull. Deafen suspends this check.
 
+The pull check applies only while WebRTC plays. WebRTC stops playout when its
+last receive stream is removed, which the helper does not treat as a device
+fault: it keeps the endpoint. While Chromium pushes browser audio the helper
+restarts playout instead, since that mix needs the device clock.
+
+A requested microphone is missing when the helper has no track for it, or, for
+an unmuted publisher, when WebRTC has stopped playout or has removed the receive
+stream that was playing it. A publisher muted before the subscription, and one
+that has not sent its first packet while others play, are not missing. The
+helper unsubscribes and subscribes again 3 and 6 seconds after first noticing,
+and emits the terminal `subscription-lost` fault at 9 seconds. A muted
+publisher owes no audio: its track is retried but never faults, and leaves
+`recoveringTracks` after 9 seconds. Unmuting starts the bound again. A
+connection that is not `connected` resets this bound.
+
+A receive stream that WebRTC holds but does not play, while the output is not
+muted, is not a subscription problem: the output could not start. After two
+seconds the helper emits `output-not-rendering`.
+
 The optional preload method `stopWithReason({callId, reason})` attaches a
 public fallback label to a regular stop. Older shells accept `stop({callId})`.
 The main process logs one summary when it retires the session, including
@@ -153,12 +186,28 @@ callback. The callback uses a monotonic clock and belongs only to its
 installed render transport. A null
 age means no such observation. The record omits call and device IDs.
 
+The same record carries, from the last stats sample, `playoutRunning` (WebRTC has
+playout started) and `receiveStreams` (audio `inbound-rtp` rows in WebRTC's
+current report), then the SDK's view: `requestedTracks` (track SIDs the renderer
+asked for), `desiredTracks` and `attachedTracks` (how many of those it wants and
+holds a track for). An older helper leaves all five null. The sample can be a
+second old, and the two views change at different moments:
+
+- A receive stream has no `inbound-rtp` row until it has received media, so a
+  publisher that was muted before the subscription reads as `receiveStreams` 0,
+  `attachedTracks` 1, with playout running. The row stays through a later mute.
+- After an unsubscribe the SDK counts drop at once, while the row and playout
+  remain until renegotiation removes the stream (under a second on a local SFU).
+- `playoutRunning` false with a stale `sinceRenderPullMs` means WebRTC itself
+  stopped playout. True with a stale `sinceRenderPullMs` means pulls stopped
+  while WebRTC still wanted playout.
+
 | Event | Payload |
 | --- | --- |
 | `media-ready` | The room is connected and the receive path is configured. This may precede the first media packet. |
 | `transport` | `{state}` with `connected`, `reconnecting` or `disconnected` |
 | `device` | `{outputDevice,effectiveOutputDevice,defaultOutputDevice,fallback,muted,captureEnabled,captureInitialized,outputs:[{id,name,isDefault}]}` |
-| `stats` | Inbound audio jitter-buffer delay (seconds), emitted count, concealed and silent-concealed samples, concealment events, total received samples, packets lost, selected ICE RTT (seconds), and active capture/render process sessions |
+| `stats` | `recoveringTracks` (requested tracks still within that bound), inbound audio jitter-buffer delay (seconds), emitted count, concealed and silent-concealed samples, concealment events, total received samples, packets lost, selected ICE RTT (seconds), active capture/render process sessions, and the playout flag and track counts described above |
 | `fault` | `{code}`, followed by exit |
 
 The helper performs endpoint enumeration, session counts and ADM operations
@@ -179,7 +228,8 @@ UTF-8 return `bad-frame`. Both close the pipe after a fault. A valid envelope
 can return `version-mismatch`, `stale-epoch`, `bad-id`,
 `unknown-command`, `bad-payload`, `already-joined`, `not-joined`,
 `join-failed`, `join-timeout`, `leave-failed`, `leave-timeout`,
-`device-unavailable`, `device-switch-failed` or `output-not-rendering`. SDK error details are
+`device-unavailable`, `device-switch-failed` or `output-not-rendering`. The fault
+event can also carry `subscription-lost`. SDK error details are
 discarded. Credentials travel on stdin and should be scoped to subscribe-only
 LiveKit access for the companion identity.
 

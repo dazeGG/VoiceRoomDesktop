@@ -62,6 +62,7 @@ pub mod ffi {
         fn set_adm_playout_enabled(self: &AudioDeviceController, enabled: bool);
         fn adm_playout_enabled(self: &AudioDeviceController) -> bool;
         fn receive_output_pulls(self: &AudioDeviceController, last_pull_age_ms: &mut i64) -> u64;
+        fn playout_started(self: &AudioDeviceController) -> bool;
         fn set_owner_processing(self: &AudioDeviceController, gain: f32, threshold: f32, mode: i32);
         fn owner_input_healthy(self: &AudioDeviceController) -> bool;
         fn set_owner_input(self: &AudioDeviceController, enabled: bool, guid: &str) -> bool;

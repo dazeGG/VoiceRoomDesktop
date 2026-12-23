@@ -6,6 +6,7 @@ const {
   DEFAULT_OVERLAY_SETTINGS,
   boundsOverlap,
   isOverlayHtmlUrl,
+  mergeOverlaySettings,
   resolveOverlayBounds,
   sanitizeOverlaySettings,
   sanitizeOverlaySnapshot,
@@ -20,7 +21,10 @@ describe('overlay settings', () => {
       anchor: 'top-left',
       avatarSize: 'medium',
       enabled: true,
-      showNames: true
+      nameBackground: 60,
+      nameMode: 'always',
+      participants: 'all',
+      showViewers: true
     });
     assert.deepEqual({
       ...sanitizeOverlaySettings({
@@ -37,9 +41,65 @@ describe('overlay settings', () => {
     }, {
       ...DEFAULT_OVERLAY_SETTINGS,
       enabled: false,
-      showNames: false
+      nameMode: 'never'
     });
     assert.equal(sanitizeOverlaySettings({ avatarSize: 'large' }).avatarSize, 'large');
+  });
+
+  it('sanitizes the name, participant and viewer preferences', () => {
+    const read = (patch) => sanitizeOverlaySettings(patch);
+    assert.equal(read({ nameMode: 'speaking' }).nameMode, 'speaking');
+    assert.equal(read({ nameMode: 'speaking', showNames: false }).nameMode, 'speaking');
+    assert.equal(read({ nameMode: 'bogus' }).nameMode, 'always');
+    assert.equal(read({ nameMode: 'bogus', showNames: false }).nameMode, 'never');
+    assert.equal(read({ showNames: false }).nameMode, 'never');
+    assert.equal(read({ showNames: true }).nameMode, 'always');
+    assert.equal(read({ participants: 'speaking' }).participants, 'speaking');
+    assert.equal(read({ participants: 'nobody' }).participants, 'all');
+    assert.equal(read({ showViewers: false }).showViewers, false);
+    assert.equal(read({ showViewers: 'no' }).showViewers, true);
+    assert.equal(read({ nameBackground: 5 }).nameBackground, 20);
+    assert.equal(read({ nameBackground: 99 }).nameBackground, 80);
+    assert.equal(read({ nameBackground: 42.6 }).nameBackground, 43);
+    for (const garbage of ['50', NaN, Infinity, null, {}, undefined]) {
+      assert.equal(read({ nameBackground: garbage }).nameBackground, 60);
+    }
+  });
+
+  it('merges a patch without resetting values the patch gets wrong', () => {
+    const current = sanitizeOverlaySettings({
+      anchor: 'bottom-right',
+      avatarSize: 'large',
+      nameBackground: 30,
+      nameMode: 'speaking',
+      participants: 'speaking',
+      showViewers: false
+    });
+    const merged = mergeOverlaySettings(current, {
+      anchor: 'middle',
+      avatarSize: 7,
+      enabled: 'yes',
+      nameBackground: 'dark',
+      nameMode: 'sometimes',
+      participants: 1,
+      showViewers: 'x'
+    });
+    assert.deepEqual({ ...merged }, { ...current });
+    assert.equal(mergeOverlaySettings(current, { nameBackground: 500 }).nameBackground, 80);
+    assert.equal(mergeOverlaySettings(current, { nameMode: 'never' }).nameMode, 'never');
+    assert.equal(mergeOverlaySettings(current, undefined).nameMode, 'speaking');
+  });
+
+  it('maps showNames from older web apps onto nameMode', () => {
+    const speaking = sanitizeOverlaySettings({ nameMode: 'speaking' });
+    const never = sanitizeOverlaySettings({ nameMode: 'never' });
+    assert.equal(mergeOverlaySettings(speaking, { showNames: false }).nameMode, 'never');
+    assert.equal(mergeOverlaySettings(speaking, { showNames: true }).nameMode, 'speaking');
+    assert.equal(mergeOverlaySettings(DEFAULT_OVERLAY_SETTINGS, { showNames: true }).nameMode, 'always');
+    assert.equal(mergeOverlaySettings(never, { showNames: true }).nameMode, 'always');
+    assert.equal(mergeOverlaySettings(never, { showNames: 'maybe' }).nameMode, 'never');
+    // nameMode wins when a patch carries both.
+    assert.equal(mergeOverlaySettings(never, { nameMode: 'speaking', showNames: false }).nameMode, 'speaking');
   });
 });
 
@@ -80,10 +140,10 @@ describe('overlay snapshot', () => {
     assert.deepEqual(sanitizeOverlaySnapshot(null), { participants: [] });
     const snapshot = sanitizeOverlaySnapshot({
       participants: [
-        { id: 'a', name: `  Ann${String.fromCharCode(7)}  `, speaking: true, micMuted: 1, self: true, streaming: true },
+        { id: 'a', name: `  Ann${String.fromCharCode(7)}  `, speaking: true, micMuted: 1, self: true, streaming: true, watching: true },
         { id: 'a', name: 'dup' },
         { id: 'bad id', name: 'x' },
-        { id: 'b', name: 'Bob', outputMuted: true, streaming: 'yes' }
+        { id: 'b', name: 'Bob', outputMuted: true, streaming: 'yes', watching: 'yes' }
       ]
     });
     assert.deepEqual(snapshot.participants, [
@@ -97,7 +157,8 @@ describe('overlay snapshot', () => {
         outputMuted: false,
         self: true,
         speaking: true,
-        streaming: true
+        streaming: true,
+        watching: true
       },
       {
         avatarAccent: '',
@@ -109,7 +170,8 @@ describe('overlay snapshot', () => {
         outputMuted: true,
         self: false,
         speaking: false,
-        streaming: false
+        streaming: false,
+        watching: false
       }
     ]);
   });
@@ -138,13 +200,13 @@ describe('overlay bounds', () => {
       height: 120,
       width: 280,
       workArea
-    }), { height: 120, width: 280, x: 116, y: 56 });
+    }), { height: 120, width: 280, x: 110, y: 50 });
     assert.deepEqual(resolveOverlayBounds({
       anchor: 'bottom-right',
       height: 120,
       width: 280,
       workArea
-    }), { height: 120, width: 280, x: 1404, y: 904 });
+    }), { height: 120, width: 280, x: 1410, y: 910 });
   });
 });
 

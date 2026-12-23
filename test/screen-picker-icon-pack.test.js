@@ -66,7 +66,7 @@ describe('screen picker Lucide icon contract', () => {
   it('uses the web app Lucide version instead of handwritten SVG icons', () => {
     assert.equal(packageJson.dependencies.lucide, '1.24.0');
     assert.doesNotMatch(html, /<svg\b/);
-    for (const icon of ['app-window', 'monitor', 'play', 'settings', 'type', 'x']) {
+    for (const icon of ['app-window', 'monitor', 'play', 'volume-2', 'x']) {
       assert.match(html, new RegExp(`data-lucide="${icon}"`));
     }
   });
@@ -94,11 +94,9 @@ describe('screen picker Lucide icon contract', () => {
     assert.equal(createIconsCalls[0].attrs['stroke-width'], 2);
     assert.deepEqual(Object.keys(createIconsCalls[0].icons), [
       'AppWindow',
-      'Check',
       'Monitor',
       'Play',
-      'Settings',
-      'Type',
+      'Volume2',
       'X'
     ]);
     for (const [name, icon] of Object.entries(createIconsCalls[0].icons)) {

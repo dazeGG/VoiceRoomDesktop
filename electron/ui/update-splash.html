@@ -2,31 +2,32 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'self'; script-src 'self'; img-src 'none'; font-src 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>VoiceRoom</title>
+    <script src="./theme.js"></script>
     <link rel="stylesheet" href="./kit/voiceroom-kit.css">
+    <link rel="stylesheet" href="./cat-mark.css">
     <link rel="stylesheet" href="./update-splash.css">
   </head>
   <body>
+    <div class="update-strip"></div>
     <main class="update-shell">
-      <p class="eyebrow">VoiceRoom</p>
-      <h1 class="ui-dialog__title" id="updateTitle" data-i18n="phaseChecking">Запуск</h1>
-      <p class="update-message ui-empty__text" id="updateMessage" data-i18n="checkingUpdate">Проверка обновлений...</p>
-      <div class="ui-progress-row" id="updateProgress" hidden>
-        <div class="ui-progress-row__head ui-progress-row__head--compact">
-          <span class="ui-progress-row__percent" id="updateProgressLabel" hidden aria-hidden="true"></span>
-        </div>
-        <div class="ui-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="updateMessage">
-          <div class="ui-progress__fill" id="updateProgressBar"></div>
-        </div>
+      <span data-cat-mark="scan" id="updateMark"></span>
+      <div class="update-copy" aria-live="polite">
+        <h1 class="update-title" id="updateTitle" data-i18n="updCheckTitle">Проверяем обновления</h1>
+        <p class="update-text" id="updateText" data-i18n="updCheckText">Обычно это пара секунд</p>
       </div>
-      <div class="update-actions">
-        <button class="ui-button ui-button--primary ui-button--size-md" id="updateProceed" data-i18n="enterApp" type="button" hidden>Войти в приложение</button>
-        <button class="ui-button ui-button--ghost ui-button--size-md" id="updateQuit" data-i18n="close" type="button" hidden>Закрыть</button>
+      <div class="update-foot">
+        <span class="update-percent" id="updatePercent" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-i18n-aria="updDownloadTitle" hidden></span>
+        <span class="update-versions" id="updateVersions" hidden></span>
+        <button class="ui-button ui-button--primary" id="updatePrimary" type="button" hidden></button>
+        <button class="ui-button ui-button--plain" id="updateSecondary" type="button" hidden></button>
       </div>
     </main>
     <script src="../localization/catalog.js"></script>
     <script src="./localization.js"></script>
+    <script src="./cat-mark.js"></script>
     <script src="./update-splash.js"></script>
   </body>
 </html>

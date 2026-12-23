@@ -10,7 +10,8 @@ contextBridge.exposeInMainWorld('voiceRoomUpdateGate', {
     return () => ipcRenderer.removeListener('update-gate:state', listener);
   },
   proceed: () => ipcRenderer.invoke('update-gate:proceed'),
-  quit: () => ipcRenderer.invoke('update-gate:quit')
+  quit: () => ipcRenderer.invoke('update-gate:quit'),
+  retry: () => ipcRenderer.invoke('update-gate:retry')
 });
 contextBridge.exposeInMainWorld('voiceRoomLocale', {
   get: () => ipcRenderer.invoke('locale:get'),

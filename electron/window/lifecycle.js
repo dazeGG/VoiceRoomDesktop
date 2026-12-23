@@ -60,43 +60,45 @@ function createWindowLifecycleController({
     tray.on('double-click', restoreMainWindow);
   }
 
+  // Sections are joined with separators, so no combination of them can leave a
+  // doubled, leading or trailing separator.
   function buildTrayMenu() {
-    const template = [
-      {
-        label: t('open'),
-        click: restoreMainWindow
-      }
+    const sections = [
+      [
+        { label: t('open'), click: restoreMainWindow },
+        ...(updateAction ? [{ label: updateAction.label, click: updateAction.click }] : [])
+      ],
+      callMenu.items,
+      [
+        ...(statisticsToggle
+          ? [{
+            label: t('anonymousStatistics'),
+            type: 'checkbox',
+            checked: statisticsToggle.isChecked(),
+            click: statisticsToggle.toggle
+          }]
+          : []),
+        ...(diagnosticsActions
+          ? [{
+            label: t('diagnostics'),
+            submenu: [
+              { label: t('openLogs'), click: diagnosticsActions.openLogsFolder },
+              { label: t('copySystem'), click: diagnosticsActions.copyInfo }
+            ]
+          }]
+          : [])
+      ],
+      [{
+        label: t('quit'),
+        click: () => {
+          requestQuit();
+          app.quit();
+        }
+      }]
     ];
-    if (callMenu.items.length > 0) {
-      template.push({ type: 'separator' }, ...callMenu.items, { type: 'separator' });
-    }
-    if (updateAction) {
-      template.push({ label: updateAction.label, click: updateAction.click });
-    }
-    if (diagnosticsActions) {
-      template.push({
-        label: t('diagnostics'),
-        submenu: [
-          { label: t('openLogs'), click: diagnosticsActions.openLogsFolder },
-          { label: t('copySystem'), click: diagnosticsActions.copyInfo }
-        ]
-      });
-    }
-    if (statisticsToggle) {
-      template.push({
-        label: t('anonymousStatistics'),
-        type: 'checkbox',
-        checked: statisticsToggle.isChecked(),
-        click: statisticsToggle.toggle
-      });
-    }
-    template.push({
-      label: t('quit'),
-      click: () => {
-        requestQuit();
-        app.quit();
-      }
-    });
+    const template = sections
+      .filter((section) => section.length > 0)
+      .flatMap((section, index) => (index === 0 ? section : [{ type: 'separator' }, ...section]));
     return Menu.buildFromTemplate(template);
   }
 

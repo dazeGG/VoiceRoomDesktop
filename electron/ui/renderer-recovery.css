@@ -1,12 +1,43 @@
+/* Centred in the window below the 32px topbar view, which covers the top of the
+   page. Fixed, so it does not depend on the desktop layout css that the shell
+   injects into some of these pages and not into others. */
 .recovery-shell {
-  display: grid;
-  min-height: 100vh;
-  align-content: center;
-  justify-items: start;
-  gap: var(--space-12);
+  position: fixed;
+  inset: var(--size-32) 0 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   padding: var(--space-32);
+  overflow: auto;
+  text-align: center;
+}
+
+html.is-shell-fullscreen .recovery-shell {
+  top: 0;
+}
+
+.recovery-title {
+  margin: var(--size-28) 0 0;
+  color: var(--vr-text);
+  font: 600 1.5rem/1.25 var(--font-ui);
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .recovery-message {
-  max-width: 42ch;
+  max-width: 400px;
+  margin: var(--space-8) 0 var(--space-24);
+  color: var(--vr-text-2);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-8);
 }

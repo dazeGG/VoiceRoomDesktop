@@ -73,6 +73,8 @@ async function publishTone(publisher, source, frequency, level) {
   });
 }
 
+const cueHz = typeof standardCueUrls === 'function' ? 330 : 760;
+
 window.mixedEcho = {
   async connect({ url, farToken, viewerToken, observerToken }) {
     context = state.audioContext = new AudioContext({ sampleRate: 48000 });
@@ -165,9 +167,9 @@ window.mixedEcho = {
     for (let i = 0; i < bins.length; i++) {
       const hz = i * context.sampleRate / analyser.fftSize, power = 10 ** (bins[i] / 10);
       if (Math.abs(hz - 400) < 33) energy.near += power;
-      // The join cue has two notes. Measure its 760 Hz note, separated
-      // from both the louder 400 Hz near-end voice and the 950 Hz far mic.
-      if (Math.abs(hz - 760) < 30) energy.cue += power;
+      // The recorded cue starts at 330 Hz. The older synthesized cue ends
+      // at 760 Hz. Keep the 400 Hz near-end voice outside either band.
+      if (Math.abs(hz - cueHz) < 30) energy.cue += power;
       if (Math.abs(hz - 950) < 85) energy.remoteMic += power;
       if (Math.abs(hz - 1640) < 85) energy.screen += power;
     }

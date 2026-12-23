@@ -1,4 +1,9 @@
-use crate::{device_worker::DeviceWorker, media_snapshot::OwnerMedia, Reply};
+use crate::{
+    device_worker::DeviceWorker,
+    media_snapshot::OwnerMedia,
+    protocol::{Frame, VERSION},
+    Reply,
+};
 use livekit::{
     options::TrackPublishOptions,
     prelude::*,
@@ -9,7 +14,10 @@ use livekit::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 use voiceroom_voice::media_publish::microphone_options;
 
 #[derive(Deserialize)]
@@ -17,6 +25,35 @@ use voiceroom_voice::media_publish::microphone_options;
 pub struct MicIntent {
     pub enabled: bool,
     input_device: Option<String>,
+}
+
+// Polls in a row, one a second, that may fail to list microphones while the
+// open one keeps delivering. The fifth closes it.
+const INPUT_SCAN_FAILURES: u8 = 5;
+
+// Closes already read from the parent and still waiting behind earlier commands.
+static QUEUED_CLOSES: AtomicUsize = AtomicUsize::new(0);
+
+// Only a close the command loop will serve may hold an open back: a rejected one
+// would leave the microphone silent behind an open reported as successful.
+fn closes_mic(frame: &Frame, epoch: &str) -> bool {
+    frame.kind == "owner-mic"
+        && frame.v == VERSION
+        && frame.epoch == epoch
+        && frame.id != 0
+        && MicIntent::deserialize(&frame.payload).is_ok_and(|intent| !intent.enabled)
+}
+
+pub fn command_queued(frame: &Frame, epoch: &str) {
+    if closes_mic(frame, epoch) {
+        QUEUED_CLOSES.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+pub fn command_dequeued(frame: &Frame, epoch: &str) {
+    if closes_mic(frame, epoch) {
+        QUEUED_CLOSES.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 extern "C" {
@@ -74,6 +111,7 @@ pub struct Owner {
     // Outer None means physically closed; inner None selects communications default.
     active_input: Option<Option<String>>,
     effective_input: Option<String>,
+    failed_input_scans: u8,
 }
 
 fn compact_hex(value: &str) -> bool {
@@ -144,6 +182,7 @@ impl Owner {
             track: None,
             active_input: None,
             effective_input: None,
+            failed_input_scans: 0,
         }
     }
 
@@ -203,6 +242,7 @@ impl Owner {
             track.mute();
         }
         self.effective_input = None;
+        self.failed_input_scans = 0;
         if self.active_input.take().is_some() {
             device.call(|_| {
                 LkRuntime::instance()
@@ -256,7 +296,14 @@ impl Owner {
             self.silence(device)?;
             return Err("transport-unavailable");
         }
-        self.track.as_ref().unwrap().unmute();
+        // The parent may have written a close while this open held the command
+        // loop. Publishing until the loop reaches it would send audio captured
+        // after the release, so stay closed; that close has its own reply.
+        if QUEUED_CLOSES.load(Ordering::SeqCst) > 0 {
+            self.silence(device)?;
+        } else {
+            self.track.as_ref().unwrap().unmute();
+        }
         Ok(json!({ "enabled": true }))
     }
 
@@ -266,24 +313,39 @@ impl Owner {
         };
         let current = self.effective_input.clone();
         let checked = device.call(move |_| {
-            let id = crate::audio::input_endpoint(requested.as_deref())?;
+            let Ok(found) = crate::audio::find_input(requested.as_deref()) else {
+                // Nothing is known about the device, so never reopen or move:
+                // only a capture that still delivers may wait for the next poll.
+                return input_healthy().then_some(None).ok_or("input-unavailable");
+            };
+            let id = found.ok_or("input-unavailable")?;
             if current.as_ref() == Some(&id) {
-                input_healthy().then_some(id).ok_or("input-unavailable")
+                input_healthy()
+                    .then_some(Some(id))
+                    .ok_or("input-unavailable")
             } else {
                 // A communications-default change closes the previous microphone
                 // before recording from the new endpoint on the same publication.
                 LkRuntime::instance()
                     .pc_factory()
                     .set_owner_input(true, &id)
-                    .then_some(id)
+                    .then_some(Some(id))
                     .ok_or("input-unavailable")
             }
         });
-        match checked {
-            Ok(id) => {
-                self.effective_input = Some(id);
-                Ok(())
+        let checked = checked.and_then(|id| {
+            if id.is_some() {
+                self.failed_input_scans = 0;
+                self.effective_input = id;
+                return Ok(());
             }
+            self.failed_input_scans += 1;
+            (self.failed_input_scans < INPUT_SCAN_FAILURES)
+                .then_some(())
+                .ok_or("input-unavailable")
+        });
+        match checked {
+            Ok(()) => Ok(()),
             Err(code) => {
                 self.silence(device)?;
                 Err(code)
@@ -351,6 +413,28 @@ pub async fn test_tx(room: &Room) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_close_that_will_be_served_holds_an_open_back() {
+        let close = |epoch: &str, id, payload| Frame {
+            v: VERSION,
+            epoch: epoch.into(),
+            id,
+            kind: "owner-mic".into(),
+            payload,
+        };
+        let off = json!({"enabled":false,"inputDevice":null});
+        assert!(closes_mic(&close("epoch", 1, off.clone()), "epoch"));
+        assert!(!closes_mic(&close("stale", 1, off.clone()), "epoch"));
+        assert!(!closes_mic(&close("epoch", 0, off), "epoch"));
+        for payload in [
+            json!({"enabled":true,"inputDevice":null}),
+            json!({"enabled":false,"other":1}),
+            json!({}),
+        ] {
+            assert!(!closes_mic(&close("epoch", 1, payload), "epoch"));
+        }
+    }
+
     #[test]
     fn owner_join_requires_distinct_generation_bound_identity() {
         let mut payload = json!({"identity":"ordinary1","generation":"0".repeat(32),"room":"main","url":"ws://host"});

@@ -1,0 +1,42 @@
+html,
+body {
+  width: max-content;
+  height: max-content;
+  overflow: hidden;
+  /* The view is transparent and draws only the menu and its shadow. The kit paints --vr-bg. */
+  background: transparent;
+  user-select: none;
+}
+
+body {
+  /* The room for the shadow is set from the open message. */
+  cursor: default;
+}
+
+.context-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: max-content;
+  min-width: 248px;
+  max-width: 320px;
+  overflow: auto;
+  outline: none;
+}
+
+.context-menu .ui-menu__item {
+  width: 100%;
+  min-height: var(--size-36);
+}
+
+.context-menu .ui-menu__item[aria-disabled='true'] {
+  cursor: default;
+}
+
+.context-menu__item--bold {
+  font-weight: 600;
+}
+
+.context-menu .ui-menu__icon svg {
+  display: block;
+}

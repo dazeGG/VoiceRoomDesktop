@@ -10,36 +10,79 @@ body {
 
 .overlay-people {
   --avatar-dimension: var(--size-36);
+  /* Row metrics per avatar size: name chip height, eye chip width, eye icon, mute icon, stream badge, name font. */
+  --chip-height: var(--size-20);
+  --eye-width: var(--size-24);
+  --eye-icon: 15px;
+  --mute-size: var(--size-20);
+  --stream-line: 18px;
+  --stream-font: 11px;
+  --name-font: 13px;
+  /* Set by the page from the nameBackground setting (percent). */
+  --overlay-name-bg: 60;
+  --overlay-chip-bg: color-mix(in srgb, var(--vr-bg) calc(var(--overlay-name-bg) * 1%), transparent);
+  /* The kit's brighter red, the same in every theme: it has to read on a dark game. */
+  --overlay-red: var(--vr-dnd);
+  --overlay-outline: color-mix(in srgb, var(--vr-bg) 55%, transparent);
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  align-items: flex-start;
+  gap: calc(var(--space-8) + var(--space-2));
   margin: 0;
-  padding: var(--space-2);
+  /* Room for the speaking ring (5px) so the window edge never clips it. OVERLAY_MARGIN_PX
+     is smaller by the same 6px, which leaves the avatars 16px from the game's edge. */
+  padding: calc(var(--space-4) + 2px);
   list-style: none;
+}
+
+.overlay-people[data-side='right'] {
+  align-items: flex-end;
 }
 
 .overlay-people[data-size='small'] {
   --avatar-dimension: var(--size-28);
+  --chip-height: 18px;
+  --eye-width: 22px;
+  --eye-icon: 13px;
+  --mute-size: 18px;
+  --stream-line: 16px;
+  --name-font: 12px;
 }
 
 .overlay-people[data-size='large'] {
   --avatar-dimension: var(--size-48);
+  --chip-height: var(--size-24);
+  --eye-width: 28px;
+  --eye-icon: 17px;
+  --mute-size: var(--size-24);
+  --stream-line: 22px;
+  --stream-font: 12px;
+  --name-font: 15px;
 }
 
 .overlay-person {
   display: flex;
   align-items: center;
-  gap: var(--space-6);
+  gap: var(--space-8);
   min-width: 0;
-  opacity: 0.5;
 }
 
-.overlay-person[data-speaking='true'] {
-  opacity: 1;
-}
-
-.overlay-people[data-side='right'] .overlay-person {
+.overlay-people[data-side='right'] .overlay-person,
+.overlay-people[data-side='right'] .overlay-marks {
   flex-direction: row-reverse;
+}
+
+.overlay-avatar {
+  /* The ring is always painted from the same box-shadow, so speaking shifts nothing. */
+  box-shadow: none;
+}
+
+/* 2.5px accent ring, a thin dark gap inside it and a dark hairline outside. */
+.overlay-person[data-speaking='true'] .overlay-avatar {
+  box-shadow:
+    0 0 0 1.5px var(--vr-bg),
+    0 0 0 4px var(--vr-accent),
+    0 0 0 5px var(--overlay-outline);
 }
 
 .overlay-avatar > img,
@@ -56,37 +99,88 @@ body {
 }
 
 .overlay-name {
+  box-sizing: border-box;
   min-width: 0;
-  max-width: 16ch;
+  max-width: 18ch;
+  padding-inline: var(--space-6);
   overflow: hidden;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.2;
+  border-radius: var(--radius-6);
+  background: var(--overlay-chip-bg);
+  color: var(--vr-text);
+  font: 500 var(--name-font)/var(--chip-height) var(--font-ui);
   text-overflow: ellipsis;
   text-shadow:
-    0 0 var(--space-4) var(--vr-bg),
-    0 var(--space-2) var(--space-2) var(--vr-bg),
-    0 0 var(--space-12) var(--vr-bg);
+    0 0 3px color-mix(in srgb, var(--vr-bg) 90%, transparent),
+    0 1px 2px color-mix(in srgb, var(--vr-bg) 80%, transparent);
   white-space: nowrap;
 }
 
-.overlay-people[data-size='small'] .overlay-name {
-  font-size: 0.75rem;
+.overlay-people[hidden],
+.overlay-name[hidden],
+.overlay-marks[hidden],
+.overlay-stream[hidden],
+.overlay-eye[hidden] {
+  display: none;
 }
 
-.overlay-people[data-size='large'] .overlay-name {
-  font-size: 0.9375rem;
+.overlay-marks {
+  display: flex;
+  align-items: center;
+  gap: 3px;
 }
 
-.overlay-icon {
+.overlay-stream {
   flex: none;
-  width: var(--icon-16);
-  height: var(--icon-16);
-  color: var(--vr-danger);
-  filter: drop-shadow(0 var(--space-2) var(--space-2) var(--vr-bg));
+  padding-inline: var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--vr-danger);
+  color: var(--vr-on-danger);
+  font: 600 var(--stream-font)/var(--stream-line) var(--font-ui);
+  white-space: nowrap;
 }
 
-.overlay-people[data-size='large'] .overlay-icon {
-  width: var(--icon-20);
-  height: var(--icon-20);
+.overlay-eye {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--eye-width);
+  height: var(--chip-height);
+  border-radius: var(--radius-6);
+  background: var(--overlay-chip-bg);
+  color: var(--vr-text);
+}
+
+.overlay-eye__icon {
+  display: block;
+  width: var(--eye-icon);
+  height: var(--eye-icon);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+
+.overlay-mute {
+  flex: none;
+  display: block;
+  width: var(--mute-size);
+  height: var(--mute-size);
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.overlay-mute[hidden] {
+  display: none;
+}
+
+.overlay-mute__outline {
+  stroke: var(--overlay-outline);
+  stroke-width: 4.6;
+}
+
+.overlay-mute__glyph {
+  stroke: var(--overlay-red);
+  stroke-width: 2.4;
 }

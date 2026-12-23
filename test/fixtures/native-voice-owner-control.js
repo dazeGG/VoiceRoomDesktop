@@ -23,17 +23,13 @@ function ownerControl(t, helper, dir, { echo = false, aecDisabled = false, rende
     { id: 'test-input:noise', name: 'Test noise', isDefault: false },
     { id: 'test-input:echo', name: 'Simulated acoustic input', isDefault: false },
     { id: 'test-input:echo2', name: 'Second simulated acoustic input', isDefault: false }]));
-  const trace = echo && process.env.VR_VOICE_TEST_ECHO_TIMING === '1';
-  const child = childProcess(t, helper, [epoch, String(process.pid), '--owner-v2'], ['pipe', 'pipe', trace || renderDelay ? 'pipe' : 'ignore'], {
+  const child = childProcess(t, helper, [epoch, String(process.pid), '--owner-v2'], ['pipe', 'pipe', renderDelay ? 'pipe' : 'ignore'], {
     ...process.env, ...(aecDisabled && { VR_VOICE_TEST_AEC_DISABLED: '1' }), VR_VOICE_TEST_ENDPOINTS: endpoint, VR_VOICE_TEST_INPUTS: inputs, VR_VOICE_TEST_VIRTUAL_OUTPUTS: '1',
     ...(renderDelay && { VR_VOICE_TEST_ECHO_RENDER_BUFFER: '1', VR_VOICE_TEST_OWNER_RENDER_DELAY: '1' }),
     ...env
   });
-  const echoTiming = [];
   const forwardedDelay = [];
-  if (trace || renderDelay) createInterface({ input: child.stderr }).on('line', line => {
-    const data = /^voice-test echo-timing (.*)$/.exec(line)?.[1];
-    if (data) echoTiming.push({ receivedAt: performance.now(), ...JSON.parse(data) });
+  if (renderDelay) createInterface({ input: child.stderr }).on('line', line => {
     const forwarded = /^voice-test owner-render-delay (\d+)$/.exec(line)?.[1];
     if (forwarded !== undefined) forwardedDelay.push(Number(forwarded));
   });
@@ -80,7 +76,7 @@ function ownerControl(t, helper, dir, { echo = false, aecDisabled = false, rende
     });
   }
   const exit = once(child, 'exit');
-  return { waitFrame, command, exit, frames, echoTiming, forwardedDelay };
+  return { waitFrame, command, exit, frames, forwardedDelay };
 }
 
 module.exports = { ownerControl };

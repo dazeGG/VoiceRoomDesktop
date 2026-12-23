@@ -60,9 +60,9 @@ other tests ran concurrently. Treat these short runs as a smoke check only.
 | 0.12.0 | 9.09 | 11.43 | 167.3 | 214.0 |
 | 0.15.0 | 9.87 | 12.99 | 161.4 | 196.7 |
 
-The [mixed echo test](../test/native-voice-owner-capture.test.js) requires
-more than 6 dB of normalized attenuation in each band. Run it against both
-web revisions. The older synthesized join cue uses a 760 Hz measurement
+The mixed echo test of that time, since replaced by
+[the speech echo tests](../test/native-voice-echo.test.js), required more than
+6 dB of normalized attenuation in each band. The older synthesized join cue uses a 760 Hz measurement
 band. The recorded cue uses its first note at 330 Hz to avoid the 400 Hz
 near-end tone. Results from different cues are not directly comparable.
 
@@ -192,7 +192,37 @@ The independent receiver decoded at least 1,441,920 microphone samples in each w
 
 The raw measurements and manifest are retained under `.omx/bench-mixed-abba01` in `result.json`, `comparison.json`, `fixture.json`, per-trial job and media logs, and the frozen renderer bundle. The `inputs/` directory holds the verified receive-test helper and the two worklets used by this run.
 
+### Echo after the microphone reopens
+
+The helper withholds the echo reference from APM while the owner input is
+closed. Before that change the canceller let echo through for about three
+seconds after a reopen during far speech. Measured with the echo lab on virtual
+devices, a 50 ms echo as loud as the near voice, medians of five runs, far-only
+reduction from 0.5 to 1.5 s after the reopen:
+
+| Scenario | Before | After |
+|---|---:|---:|
+| 0.5 s mute during far speech | −9 dB | 72 dB |
+| 1 s mute in a pause, then far speech | −9 dB | 69 dB |
+| 13.5 s mute over far speech | −5 dB | 65 dB |
+| Input device change | −7 dB | 71 dB |
+| Deafen and undeafen around a mute | −7 dB | 73 dB |
+
+Recovery is not certain. In two stress rounds of repeated 0.4 to 0.95 s mutes,
+10 of 80 and 10 of 40 reopens stayed under 30 dB, against 25 of 32 without the
+change. A newly opened device can start a block away from the closed one, and
+APM aligns by block count. Six push-to-talk presses during far speech remain the
+weakest case: over the series the median reduction went from −4.8 to 2.6 dB and
+the share of echo blocks left with less than 10 dB from 32% to 9%, with the
+worst run about unchanged.
+
+These figures say nothing about physical speakers, rooms, device clocks or the
+time a real microphone takes to open.
+
 ### Ordinary mixed echo qualification
+
+The measurements below are from the tone fixture that the speech echo tests
+replaced.
 
 The separate virtual-echo CI fixture uses the real production join cue and the combined native and browser reverse signal. It requires more than 6 dB of attenuation relative to near-end voice for each input band with the near-end voice preserved. The 50 ms mock speaker-to-microphone return produced variable attenuation across independent runs with the same FIFO test helper (SHA-256 `1aca89233a5c709ff18df5af16fb608c35c4649e619b18c4abe5d10256f86bcc`).
 

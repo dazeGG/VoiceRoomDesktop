@@ -9,20 +9,13 @@ const { BLOCK, readPcm, toPcm } = require('./audio');
 const { idealRecords, readEvents, replayRecords, timeline } = require('./records');
 const { lag, measure, shift } = require('./metrics');
 
-const [stimulus, runs, reference = path.join(__dirname,
-  '../../native/voice/target/x86_64-pc-windows-msvc/release/examples/apm_reference.exe')] = process.argv.slice(2);
-
-const speech = readPcm(path.join(stimulus, 'near.pcm'));
-const clean = readPcm(path.join(stimulus, 'near-clean.pcm'));
-const blocks = speech.length / BLOCK;
-
 // Removes the processing delay, found on the stretches where only near speaks.
 function aligned(out, near, length) {
   const by = lag(near.subarray(14 * 48000, 20 * 48000), out.subarray(14 * 48000, 21 * 48000), 0, 2400);
   return shift(out, by, length);
 }
 
-function offline(dir, name, records, skip, flags, length) {
+function offline(reference, dir, name, records, skip, flags, length) {
   const output = path.join(dir, name + '.pcm');
   const config = execFileSync(reference, [records, output, ...flags], { encoding: 'utf8', windowsHide: true }).trim();
   return { config, out: readPcm(output).subarray(skip, skip + length) };
@@ -52,7 +45,12 @@ function observed(file, out) {
   return result;
 }
 
-function analyze(dir) {
+// Metrics of one measured run beside its offline references; `reference` is
+// the apm_reference executable.
+function analyze(dir, stimulus, reference) {
+  const speech = readPcm(path.join(stimulus, 'near.pcm'));
+  const clean = readPcm(path.join(stimulus, 'near-clean.pcm'));
+  const blocks = speech.length / BLOCK;
   const run = JSON.parse(readFileSync(path.join(dir, 'meta.json')));
   const events = readEvents(path.join(dir, 'events.bin'));
   const line = timeline(events, speech, blocks);
@@ -62,9 +60,9 @@ function analyze(dir) {
 
   const ideal = path.join(dir, 'ideal.records');
   const skip = idealRecords(ideal, run, events, speech, length / BLOCK);
-  const base = offline(dir, 'reference', ideal, skip, flags, length);
+  const base = offline(reference, dir, 'reference', ideal, skip, flags, length);
   const replay = path.join(dir, 'replay.records');
-  const replayed = offline(dir, 'replayed', replay, replayRecords(replay, events), flags, length);
+  const replayed = offline(reference, dir, 'replayed', replay, replayRecords(replay, events), flags, length);
 
   const config = readFileSync(path.join(dir, 'apm-config.txt'), 'utf8').trim();
   const signals = {
@@ -88,13 +86,17 @@ function analyze(dir) {
 }
 
 if (require.main === module) {
+  const [stimulus, runs, reference = path.join(__dirname,
+    '../../native/voice/target/x86_64-pc-windows-msvc/release/examples/apm_reference.exe')] = process.argv.slice(2);
   for (const name of readdirSync(runs)) {
     const dir = path.join(runs, name);
     if (!existsSync(path.join(dir, 'meta.json')) || existsSync(path.join(dir, 'metrics.json'))) continue;
-    const report = analyze(dir);
+    const report = analyze(dir, stimulus, reference);
     const brief = m => [m.nearGainDb, m.far.reductionDb, m.far.residualDbBelowNear, m.far.convergenceSeconds,
       m.nearOnly.lostShare, m.double.lostShare, m.double.levelDb].map(v => v === null ? '-' : v.toFixed(2)).join(' ');
     console.log(name, 'config', report.configMatches, 'underflows', report.underflows, 'pairings', report.pairings);
     for (const [signal, metrics] of Object.entries(report.metrics)) console.log('  ', signal.padEnd(9), brief(metrics));
   }
 }
+
+module.exports = { analyze };

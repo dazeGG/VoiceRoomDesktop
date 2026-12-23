@@ -3,10 +3,13 @@
 // Builds the speech stimulus: non-repeating sentences, a different voice for
 // the near end, and one shared timeline with far-only, near-only, double-talk
 // and pause stretches. Usage: node test/echo-lab/stimulus.js <out-dir>
+// The measurements use installed Windows voices; the committed tests call
+// writeSynthetic, which needs none.
 const { execFileSync } = require('node:child_process');
 const { mkdirSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 const { RATE, activeRms, readWav, resample, toPcm } = require('./audio');
+const { VOICES, sentence } = require('./voice');
 
 const SECONDS = 46;
 // Windows on the near-end clock, in seconds.
@@ -71,27 +74,18 @@ const SPEECH = {
   ]]
 };
 
-function main(out) {
-  const lines = path.join(out, 'utterances');
-  mkdirSync(lines, { recursive: true });
-  const script = Object.entries(SPEECH).flatMap(([track, [voice, sentences]]) =>
-    sentences.map((text, index) => ({ name: track + '-' + index, voice, text })));
-  writeFileSync(path.join(out, 'script.json'), JSON.stringify(script, null, 1));
-  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-    path.join(__dirname, 'synthesize.ps1'), '-Script', path.join(out, 'script.json'), '-Out', lines],
-  { windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] });
-
+// Lays the sentences of one timeline out and writes what a run reads.
+// `speak(track, index)` returns a sentence at 48 kHz and its words.
+function write(out, { seconds = SECONDS, farWindows = FAR_WINDOWS, nearWindows = NEAR_WINDOWS }, speak) {
+  mkdirSync(out, { recursive: true });
   const words = [];
   function build(track, windows, dbfs) {
-    const signal = new Float64Array(SECONDS * RATE);
+    const signal = new Float64Array(seconds * RATE);
     let next = 0;
     for (const [from, to] of windows) {
       let at = from * RATE;
       while (at < to * RATE - RATE / 2) {
-        const [, sentences] = SPEECH[track];
-        if (next >= sentences.length) throw new Error('not enough sentences for ' + track);
-        const wav = readWav(path.join(lines, track + '-' + next + '.wav'));
-        const speech = resample(wav.samples, wav.rate);
+        const { speech, text } = speak(track, next);
         // Trim the synthesizer's silence so the far end starts with sound.
         let first = 0, last = speech.length - 1;
         while (first < last && Math.abs(speech[first]) < 0.01) first++;
@@ -102,16 +96,16 @@ function main(out) {
           const fade = Math.min(1, i / 240, (length - i) / 960);
           signal[at + i] = speech[first + i] * scale * fade;
         }
-        words.push({ track, from: at / RATE, to: (at + length) / RATE, text: sentences[next] });
+        words.push({ track, from: at / RATE, to: (at + length) / RATE, text });
         next++;
         at += length + Math.round((0.15 + 0.05 * (next % 4)) * RATE);
       }
     }
     return signal;
   }
-  const near = build('nearVoice', NEAR_WINDOWS, NEAR_DBFS);
-  const farMic = build('farMic', FAR_WINDOWS, FAR_DBFS);
-  const farScreen = build('farScreen', FAR_WINDOWS, FAR_DBFS);
+  const near = build('nearVoice', nearWindows, NEAR_DBFS);
+  const farMic = build('farMic', farWindows, FAR_DBFS);
+  const farScreen = build('farScreen', farWindows, FAR_DBFS);
   let seed = 1;
   const noise = 10 ** (NOISE_DBFS / 20) * Math.sqrt(3);
   const nearWithRoom = near.map(value => {
@@ -123,9 +117,31 @@ function main(out) {
   writeFileSync(path.join(out, 'far-mic.pcm'), toPcm(farMic));
   writeFileSync(path.join(out, 'far-screen.pcm'), toPcm(farScreen));
   writeFileSync(path.join(out, 'schedule.json'), JSON.stringify({
-    seconds: SECONDS, farWindows: FAR_WINDOWS, nearWindows: NEAR_WINDOWS,
-    nearDbfs: NEAR_DBFS, farDbfs: FAR_DBFS, words
+    seconds, farWindows, nearWindows, nearDbfs: NEAR_DBFS, farDbfs: FAR_DBFS, words
   }, null, 1));
 }
 
+function writeSynthetic(out, timeline = {}) {
+  write(out, timeline, (track, index) => ({ speech: sentence(VOICES[track], index), text: null }));
+}
+
+function main(out) {
+  const lines = path.join(out, 'utterances');
+  mkdirSync(lines, { recursive: true });
+  const script = Object.entries(SPEECH).flatMap(([track, [voice, sentences]]) =>
+    sentences.map((text, index) => ({ name: track + '-' + index, voice, text })));
+  writeFileSync(path.join(out, 'script.json'), JSON.stringify(script, null, 1));
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+    path.join(__dirname, 'synthesize.ps1'), '-Script', path.join(out, 'script.json'), '-Out', lines],
+  { windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] });
+  write(out, {}, (track, index) => {
+    const [, sentences] = SPEECH[track];
+    if (index >= sentences.length) throw new Error('not enough sentences for ' + track);
+    const wav = readWav(path.join(lines, track + '-' + index + '.wav'));
+    return { speech: resample(wav.samples, wav.rate), text: sentences[index] };
+  });
+}
+
 if (require.main === module) main(path.resolve(process.argv[2]));
+
+module.exports = { writeSynthetic };

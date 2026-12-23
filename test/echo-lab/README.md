@@ -9,13 +9,17 @@ Build the helper and the reference with
 Set `VR_VOICE_TEST_LIVEKIT`, `VR_VOICE_TEST_WEB` and `VR_VOICE_TEST_OWNER_HELPER`
 as for the voice tests, then:
 
+The committed tests in `test/native-voice-echo.test.js` use the same setup with
+a synthesized voice (`voice.js`), so they need no installed Windows voice.
+
 ```sh
 node test/echo-lab/stimulus.js <stimulus>          # Windows OneCore David, Zira, Mark
-node test/echo-lab/matrix.js main <matrix.json>    # or conditions, capture
+node test/echo-lab/matrix.js main <matrix.json>    # or conditions, capture, gaps, steady
 VR_ECHO_LAB_STIMULUS=<stimulus> VR_ECHO_LAB_MATRIX=<matrix.json> VR_ECHO_LAB_OUT=<runs> \
   node test/echo-lab/run.js                        # about 55 s per run
 node test/echo-lab/analyze.js <stimulus> <runs>    # metrics.json beside each run
 node test/echo-lab/summary.js <runs>               # median and range per condition
+node test/echo-lab/recovery.js <stimulus> <runs>   # reduction after each reopen
 node test/echo-lab/words.js <stimulus> <runs> <words.json> _1
 node test/echo-lab/clips.js <scenes.json> <out>    # blind listening clips and key.md
 node test/echo-lab/experiment.js <stimulus> <run>  # one change around closed capture

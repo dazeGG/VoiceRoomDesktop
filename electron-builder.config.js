@@ -12,11 +12,15 @@ const isDevBuild = (process.env.VOICE_ROOM_DEV_BUILD || '') === '1';
 // spaces: electron-builder rewrites a space to a hyphen in latest.yml while
 // GitHub rewrites it to a dot in the uploaded asset name, so the URL in
 // latest.yml would never match the asset and electron-updater 404s. It was
-// "Voice-Room" up to 1.4.6; the site picks assets by their suffix
-// (-mac-arm64.dmg, -win-x64-setup.exe), not by the slug.
+// "Voice-Room" up to 1.4.6; scripts/publish-update.js knows the names.
 const artifactBase = buildHash
   ? `VoiceRoom-\${version}-${buildHash}-\${os}-\${arch}`
   : 'VoiceRoom-${version}-${os}-${arch}';
+
+// Where an installed program looks for updates: our own server, a folder per
+// system (scripts/publish-update.js fills it). The address stays in every copy
+// that is out. Versions up to 1.13.0 look at the GitHub releases.
+const updates = (folder) => ({ provider: 'generic', url: `https://dl.voiceroom.ru/${folder}` });
 
 module.exports = {
   appId: 'ru.dazinho.voiceroom',
@@ -25,11 +29,6 @@ module.exports = {
   // (voice-room-desktop), which never changed. electron/autostart.js moves
   // the Windows autostart entry from the old executable.
   productName: 'VoiceRoom',
-  publish: {
-    provider: 'github',
-    owner: 'dazeGG',
-    repo: 'VoiceRoomDesktop'
-  },
   artifactName: `${artifactBase}.\${ext}`,
   // Installers (nsis, mac Info.plist) register the link scheme; dev builds use
   // their own scheme so they never capture production links.
@@ -195,6 +194,7 @@ module.exports = {
     'package.json'
   ],
   mac: {
+    publish: updates('mac'),
     category: 'public.app-category.social-networking',
     hardenedRuntime: false,
     icon: 'assets/logo/icon.icns',
@@ -223,6 +223,7 @@ module.exports = {
     }
   },
   win: {
+    publish: updates('windows'),
     icon: 'assets/logo/icon.ico',
     legalTrademarks: 'VoiceRoom',
     // Dev: single portable .exe (no auto-update; the dev channel skips the update

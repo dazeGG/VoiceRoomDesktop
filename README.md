@@ -431,7 +431,7 @@ Window capture still depends on Windows.Graphics.Capture. The helper requests bo
 
 ## Auto-update
 
-Packaged builds check GitHub Releases on startup before opening VoiceRoom.
+Packaged builds check `https://dl.voiceroom.ru` (`/windows` or `/mac`) on startup before opening VoiceRoom.
 
 - if an update is available, the app downloads and installs it before launch
 - if the update check or download fails, the app checks whether VoiceRoom itself is reachable
@@ -440,7 +440,7 @@ Packaged builds check GitHub Releases on startup before opening VoiceRoom.
 
 Hidden launches (autostart to tray, background update relaunch) run the same check silently: no splash, errors never block, and an available update is left to the background updater.
 
-While the app runs, it checks GitHub Releases again every 4 hours (15 minutes after a failed check, and on wake from sleep once 4 hours have passed) and downloads updates silently. A downloaded update is installed:
+While the app runs, it checks again every 4 hours (15 minutes after a failed check, and on wake from sleep once 4 hours have passed) and downloads updates silently. A downloaded update is installed:
 
 - when the user quits the app for real (tray "Выход", Alt+F4);
 - from the tray menu item "Установить обновление X.Y.Z", which restarts the app with its window open;

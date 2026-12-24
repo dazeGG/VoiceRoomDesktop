@@ -154,6 +154,8 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   bool PlayoutStarted() const;
   const std::shared_ptr<OwnerProcessingSettings> owner_processing =
       std::make_shared<OwnerProcessingSettings>();
+  const std::shared_ptr<ReferenceGate> reference_gate =
+      std::make_shared<ReferenceGate>();
   bool OwnerInputHealthy() const;
   bool SetOwnerInput(bool enabled, const std::string& guid);
   bool SwitchReceiveOutput(const std::string& guid);
@@ -322,6 +324,7 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   std::unique_ptr<OwnerCaptureTransport> input_transport_ RTC_GUARDED_BY(worker_thread_);
   class ReceiveTransport;
   std::unique_ptr<ReceiveTransport> receive_transport_ RTC_GUARDED_BY(worker_thread_);
+  std::unique_ptr<ReceiveTransport> synthetic_transport_ RTC_GUARDED_BY(worker_thread_);
   // The worker is the sole writer. Input reads the timestamp and delay from
   // the same receipt without querying or retaining the output ADM.
   std::atomic<uint64_t> owner_render_delay_receipt_{0};

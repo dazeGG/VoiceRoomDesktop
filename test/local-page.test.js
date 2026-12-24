@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { APP_ICON_THEMES } = require('../electron/app-icon');
+const { APP_THEMES } = require('../electron/app-theme');
 const { DEFAULT_THEME, getTheme, localPageQuery, setThemeSource } = require('../electron/local-page');
 
 test.afterEach(() => setThemeSource(() => DEFAULT_THEME));
@@ -32,7 +32,7 @@ function openPage(search) {
 }
 
 test('the page takes every app theme from the query, ignores others and switches live', () => {
-  for (const theme of Object.keys(APP_ICON_THEMES)) {
+  for (const theme of APP_THEMES) {
     assert.deepEqual([...openPage(`?theme=${theme}`).classes], [`theme--${theme}`]);
   }
   const { classes, window } = openPage('?theme=evil');

@@ -46,6 +46,7 @@
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
 #include "livekit/video_decoder_factory.h"
+#include "livekit/voice_test.h"
 #include "livekit/video_encoder_factory.h"
 #include "livekit/webrtc.h"
 #include "rtc_base/thread.h"
@@ -231,7 +232,11 @@ PeerConnectionFactory::PeerConnectionFactory(
     processing->SetConfig(config);
     processing->SetCapturePostProcessing(CreateOwnerPostProcessing(adm_proxy_->owner_processing));
   }
+#if defined(VOICEROOM_RECEIVE_TEST)
+  dependencies.audio_processing_builder = VoiceTestApmBuilder(std::move(processing));
+#else
   dependencies.audio_processing_builder = std::move(processing);
+#endif
 
   webrtc::EnableMedia(dependencies);
   peer_factory_ =
@@ -293,6 +298,11 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
 #endif
   audio_options.auto_gain_control = true;
   audio_options.noise_suppression = adm_proxy_->owner_processing->noise_mode.load() == 0;
+#if defined(VOICEROOM_RECEIVE_TEST)
+  // Echo measurement: cancellation without the two stages that change level.
+  if (std::getenv("VR_VOICE_TEST_VIRTUAL_OUTPUTS") && std::getenv("VR_VOICE_TEST_AEC_ONLY"))
+    audio_options.auto_gain_control = audio_options.noise_suppression = false;
+#endif
 
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
       peer_factory_->CreateAudioSource(audio_options);

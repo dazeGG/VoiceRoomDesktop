@@ -16,12 +16,15 @@
 
 #include "livekit/synthetic_audio_device.h"
 #if defined(VOICEROOM_RECEIVE_TEST)
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <vector>
+#include "livekit/voice_test.h"
 #endif
 
 const int kSampleRate = 48000;
@@ -36,6 +39,46 @@ namespace {
 // The actual RTC render path supplies its echo reference independently.
 struct TestEchoPath {
   using Clock = std::chrono::steady_clock;
+  static constexpr unsigned kRing = 64;
+  static constexpr uint32_t kNone = 0xffffffff;
+  // Measurement stimulus: VR_VOICE_TEST_ECHO_STIMULUS is raw 48 kHz mono
+  // near-end speech. Its clock starts at the first audible played block after
+  // the microphone opens, so both ends share one schedule.
+  struct Stimulus {
+    std::vector<int16_t> speech;
+    float echo_gain = 0.5f;
+    unsigned blocks = 6;  // Default 50 ms nominal echo delay.
+    uint32_t jump_at = kNone;
+    unsigned jump_blocks = 6;
+    static unsigned Blocks(const char* ms) {
+      return std::clamp<unsigned>(std::atoi(ms) / 10 + 1, 1, kRing - 8);
+    }
+    Stimulus() {
+      const char* path = std::getenv("VR_VOICE_TEST_ECHO_STIMULUS");
+      if (!path) return;
+      if (FILE* file = std::fopen(path, "rb")) {
+        int16_t block[kSamplesPer10Ms];
+        while (std::fread(block, sizeof(int16_t), kSamplesPer10Ms, file) == kSamplesPer10Ms)
+          speech.insert(speech.end(), block, block + kSamplesPer10Ms);
+        std::fclose(file);
+      }
+      if (const char* gain = std::getenv("VR_VOICE_TEST_ECHO_GAIN"))
+        echo_gain = static_cast<float>(std::atof(gain));
+      if (const char* delay = std::getenv("VR_VOICE_TEST_ECHO_DELAY_MS")) blocks = Blocks(delay);
+      // "<10 ms block of the near-end clock>:<new delay in ms>"
+      if (const char* jump = std::getenv("VR_VOICE_TEST_ECHO_DELAY_JUMP")) {
+        if (const char* colon = std::strchr(jump, ':')) {
+          jump_at = static_cast<uint32_t>(std::atoi(jump));
+          jump_blocks = Blocks(colon + 1);
+        }
+      }
+    }
+  };
+  const Stimulus stimulus;
+  uint32_t position = 0;  // Blocks of the near-end clock.
+  bool started = false;
+  bool reopened = false;
+  bool starved = false;
   struct Observation {
     unsigned captures = 0;
     unsigned paired = 0;
@@ -52,10 +95,11 @@ struct TestEchoPath {
     std::array<unsigned, 6> delay_buckets{};
   };
   std::mutex mutex;
-  std::array<std::array<int16_t, kSamplesPer10Ms>, 32> ring{};
+  std::array<std::array<int16_t, kSamplesPer10Ms>, kRing> ring{};
+  std::array<uint32_t, kRing> ring_index{};
   const bool trace = std::getenv("VR_VOICE_TEST_ECHO_TIMING") != nullptr;
-  std::array<Clock::time_point, 32> rendered_at{};
-  std::array<unsigned, 32> device_buffer_us{};
+  std::array<Clock::time_point, kRing> rendered_at{};
+  std::array<unsigned, kRing> device_buffer_us{};
   Observation observed;
   unsigned last_reported_render = 0;
   unsigned next = 0;
@@ -64,6 +108,7 @@ struct TestEchoPath {
   void reset_capture() {
     std::lock_guard<std::mutex> lock(mutex);
     primed = false;
+    reopened = true;
     if (trace) {
       observed = {};
       last_reported_render = next;
@@ -79,21 +124,60 @@ struct TestEchoPath {
     }
     for (size_t i = 0; i < frame.size(); ++i)
       frame[i] = (static_cast<int>(stereo[i*2]) + stereo[i*2+1]) / 2;
+    ring_index[index] = next - 1;
+    // The echo is mono; APM gets both channels, so keep how they differ.
+    int16_t side[kSamplesPer10Ms];
+    bool stereo_differs = false;
+    for (size_t i = 0; i < frame.size(); ++i) {
+      side[i] = static_cast<int16_t>(stereo[i * 2] - frame[i]);
+      stereo_differs = stereo_differs || stereo[i * 2] != stereo[i * 2 + 1];
+    }
+    if (stereo_differs) VoiceTestDump('d', next - 1, 0, side);
+    VoiceTestDump('r', next - 1, 0, frame.data());
   }
   void capture(int16_t* mixed) {
     std::lock_guard<std::mutex> lock(mutex);
     // Keep sample order and a nominal 50 ms delay. Indexing off the most
     // recent pull on every capture repeats/skips a full block whenever the
     // Windows task queues wake up in a different order.
-    constexpr unsigned kEchoBlocks = 6;
+    const bool measuring = !stimulus.speech.empty();
+    const unsigned kEchoBlocks =
+        measuring && started && position >= stimulus.jump_at ? stimulus.jump_blocks : stimulus.blocks;
+    if (measuring && started && position == stimulus.jump_at && next >= kEchoBlocks)
+      cursor = next - kEchoBlocks;
     const bool overrun = primed && next - cursor >= ring.size();
     if ((!primed || overrun) && next >= kEchoBlocks) {
+      // The near end keeps talking while its microphone is closed: after a
+      // reopen its clock has moved as far as playout has.
+      if (reopened && started) position += next - kEchoBlocks - cursor;
+      reopened = false;
       cursor = next - kEchoBlocks;
       primed = true;
     }
     const auto index = cursor % ring.size();
-    const auto* echo = primed && cursor != next ? &ring[index] : nullptr;
+    // A measured echo path that ran dry, as when the output switches away,
+    // builds its delay up again instead of continuing without one.
+    if (measuring && primed && cursor == next) starved = true;
+    if (starved && next - cursor >= kEchoBlocks) starved = false;
+    const auto* echo = primed && !starved && cursor != next ? &ring[index] : nullptr;
     if (echo) ++cursor;
+    if (measuring) {
+      if (!started && echo) {
+        started = std::any_of(echo->begin(), echo->end(),
+                              [](int16_t v) { return v > 300 || v < -300; });
+      }
+      const size_t offset = static_cast<size_t>(position) * kSamplesPer10Ms;
+      const bool speaking = started && offset + kSamplesPer10Ms <= stimulus.speech.size();
+      for (int i = 0; i < kSamplesPer10Ms; ++i) {
+        const float sample = (speaking ? stimulus.speech[offset + i] : 0) +
+            (echo ? stimulus.echo_gain * (*echo)[i] : 0.f);
+        mixed[i] = static_cast<int16_t>(std::clamp(sample, -32768.f, 32767.f));
+      }
+      VoiceTestDump('c', echo ? ring_index[(cursor - 1) % ring.size()] : kNone,
+                    started ? position : kNone, mixed);
+      if (started) ++position;
+      return;
+    }
     if (trace) {
       ++observed.captures;
       if (overrun) ++observed.reprimes;
@@ -122,6 +206,7 @@ struct TestEchoPath {
       }
     }
     if (trace && observed.captures == 50) report();
+    VoiceTestDump('c', echo ? ring_index[(cursor - 1) % ring.size()] : kNone, kNone, mixed);
   }
   void report() {
     const auto& d = observed.delay_buckets;
@@ -226,6 +311,7 @@ int32_t SyntheticAudioDevice::Init() {
           audio_transport_->RecordedDataIsAvailable(
               tone, kSamplesPer10Ms, sizeof(int16_t), 1, kSampleRate,
               0, 0, 0, false, level);
+          if (test_echo_input_) VoiceTestApmSample(test_capture_blocks_++);
         }
 #endif
         if (playing_) {

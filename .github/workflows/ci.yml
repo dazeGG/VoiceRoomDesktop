@@ -100,7 +100,7 @@ jobs:
     needs: validate
     # This image includes PostgreSQL 17 and the VS 2022 toolchain.
     runs-on: windows-2025
-    timeout-minutes: 65
+    timeout-minutes: 75
     env:
       VOICE_ROOM_NATIVE_CAPTURE_SMOKE: '1'
       VOICE_ROOM_URL: ${{ vars.VOICE_ROOM_URL || 'https://voiceroom.ru' }}
@@ -171,7 +171,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: dazeGG/VoiceRoom
-          ref: ${{ vars.VOICE_ROOM_NATIVE_INTEROP_REF || 'd582fe901315826343ac1ad0dcc7a7b232675bf2' }}
+          ref: ${{ vars.VOICE_ROOM_NATIVE_INTEROP_REF || '1b0763a8d3fd6aea27436c0a7c1bfb4cf88dbcb4' }}
           path: .native-interop-web
           persist-credentials: false
           # The private call fixture compares against the last supported browser.
@@ -218,7 +218,7 @@ jobs:
           GOTOOLCHAIN: local
         run: |
           $patch = Join-Path $env:RUNNER_TEMP '0001-pending-tracks-lock.patch'
-          Invoke-WebRequest 'https://raw.githubusercontent.com/dazeGG/VoiceRoom/d582fe901315826343ac1ad0dcc7a7b232675bf2/config/livekit/patches/0001-pending-tracks-lock.patch' -OutFile $patch
+          Invoke-WebRequest 'https://raw.githubusercontent.com/dazeGG/VoiceRoom/1b0763a8d3fd6aea27436c0a7c1bfb4cf88dbcb4/config/livekit/patches/0001-pending-tracks-lock.patch' -OutFile $patch
           git apply $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $versionFile = 'version/version.go'
@@ -251,7 +251,7 @@ jobs:
           node test/fixtures/native-voice-ice-probe.js
 
       - name: Verify the native voice helpers, encrypted agreement and Chromium handoff
-        timeout-minutes: 18
+        timeout-minutes: 24
         shell: pwsh
         env:
           VR_VOICE_TEST_PTT_PAIRS: '50'
@@ -267,6 +267,7 @@ jobs:
             'test/native-voice-receive.test.js'
             'test/native-voice-browser-receive.test.js'
             'test/native-voice-owner-capture.test.js'
+            'test/native-voice-echo.test.js'
             'test/native-voice-owner-entry.test.js'
             'test/native-voice-dsp.test.js'
             'test/native-voice-encryption.test.js'
@@ -275,16 +276,7 @@ jobs:
             'test/native-voice-mixed-video.test.js'
           )
           node --test --test-reporter=tap --test-concurrency=1 @suites | Tee-Object -Variable results
-          if ($LASTEXITCODE) {
-            # The opt-in beta accepts the outstanding mixed AEC threshold. Keep
-            # running the exact qualification and surface its failed measurement.
-            $failed = @($results -match '^\s*not ok \d+ - ')
-            $knownMixedAec = $failed.Count -eq 1 -and
-              $failed[0] -match '^not ok \d+ - regular mixed owner cancels the native remote mic, browser remote screen and local cue at the observer$' -and
-              ($results -match 'echo must fall by more than 6 dB relative to near-end voice')
-            if (-not $knownMixedAec) { exit $LASTEXITCODE }
-            Write-Output '::warning title=Mixed AEC qualification::The mixed-call echo threshold is still open for the opt-in beta.'
-          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $unexpectedSkips = $results -match '^\s*ok \d+ .* # SKIP' -notmatch '# SKIP (set VR_VOICE_TEST_WASAPI_OUTPUT |requires an experimental Windows build and a hardware H\.264 encoder$)'
           if ($unexpectedSkips) { throw "Required helper tests skipped: $unexpectedSkips" }
           exit 0

@@ -11,6 +11,10 @@ windows-mf-video = ["dep:webrtc-sys", "webrtc-sys/windows-mf-video"]
 name = "mixed_media_bench"
 required-features = ["receive-test", "windows-mf-video"]
 
+[[example]]
+name = "apm_reference"
+required-features = ["receive-test"]
+
 [dependencies]
 livekit = { version = "=0.15.0", features = ["rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }

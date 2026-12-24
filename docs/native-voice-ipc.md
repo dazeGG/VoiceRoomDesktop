@@ -455,21 +455,32 @@ capped at 500 ms. A stopped output or committed endpoint change clears the
 receipt. A replacement must pull real audio before its delay is accepted.
 Receipts older than 100 ms contribute zero.
 
+The reverse stream is withheld from APM while the owner input is closed. The
+mix still plays, and the reference resumes with the first block the next device
+delivers. See [owner capture](../native/voice/vendor/README.md#windows-owner-capture)
+for why.
+
 The pinned `split owner capture receives only the current render device delay`
 test runs the real helper and capture callback on virtual endpoints. It
 expects 20 ms at the buffered output, zero after switching to the unbuffered
 output, and 20 ms after restoring the buffered output. This verifies delay
 propagation across device changes. Echo attenuation is evaluated separately.
 
-`test/native-voice-owner-capture.test.js` contains the real SFU observer
-regression. It runs Chromium, the production call bus/worklet and a
-`receive-test` helper with virtual speaker and microphone. The virtual
-microphone receives independent near-end audio plus a delayed replica of
-the speaker's actual samples, including remote microphone, remote screen
-audio and a locally generated room cue. Repeated trials fell below the
-6 dB threshold for at least one source even with uninterrupted virtual
-playout. The ordinary mixed path remains experimental. See the
-[paired measurements and echo diagnostics](native-voice-performance.md).
+`test/native-voice-echo.test.js` covers cancellation with a synthesized voice,
+through the real helper, the pinned SFU and a Chromium far end and observer:
+
+- With a remote microphone, remote screen audio and room cues at an echo as loud
+  as the near voice, far-only echo falls by at least 40 dB, near speech alone
+  loses at most 5% of its frames, and double talk loses at most ten points more
+  than the same APM offline. These are judged on the helper's output. The
+  observer's recording drifts with its jitter buffer.
+- Over eight reopens of the microphone during far speech, at least five reach
+  30 dB of echo reduction from half a second after the reopen. Not every reopen
+  recovers: see [the measured limit](native-voice-performance.md#echo-after-the-microphone-reopens).
+- The reference gate keeps the block count across a close and gives up on a
+  stall longer than AEC3 holds.
+
+Real speakers, rooms and device clocks are outside these tests.
 
 ### Private mixed playout
 

@@ -29,6 +29,7 @@
 #if defined(VOICEROOM_RECEIVE_TEST)
 #include <cstdio>
 #include <cstdlib>
+#include "livekit/voice_test.h"
 #endif
 
 #include "api/audio/audio_device.h"
@@ -81,6 +82,8 @@ class AdmProxy::ReceiveTransport : public webrtc::AudioTransport {
 #if defined(VOICEROOM_RECEIVE_TEST)
   bool stall_virtual_output = false;
 #endif
+  // Set on the playout transports of an owner process only.
+  ReferenceGate* reference_gate = nullptr;
   webrtc::Event first_pull;
   std::atomic<uint64_t> completed_pulls{0};
   std::atomic<int64_t> last_completed_ms{0};
@@ -103,8 +106,20 @@ class AdmProxy::ReceiveTransport : public webrtc::AudioTransport {
         return 0;
       }
 #endif
-      const int32_t result = transport->NeedMorePlayData(
-          frames, bytes_per_frame, channels, rate, samples, samples_out, elapsed, ntp);
+      int32_t result = 0;
+      if (!reference_gate || reference_gate->Feed()) {
+        result = transport->NeedMorePlayData(
+            frames, bytes_per_frame, channels, rate, samples, samples_out, elapsed, ntp);
+      } else {
+        // The same mix, without APM's reverse stream.
+        transport->PullRenderData(static_cast<int>(bytes_per_frame / channels * 8), rate,
+                                  channels, frames, samples, elapsed, ntp);
+        samples_out = frames * channels;
+#if defined(VOICEROOM_RECEIVE_TEST)
+        const int16_t unused[kVoiceTestFrame] = {};
+        VoiceTestDump('g', 0, 0, unused);
+#endif
+      }
       if (result == 0 && samples_out > 0) {
         last_completed_ms.store(SteadyMilliseconds(), std::memory_order_relaxed);
         completed_pulls.fetch_add(1, std::memory_order_release);
@@ -141,9 +156,10 @@ class AdmProxy::ReceiveTransport : public webrtc::AudioTransport {
 class AdmProxy::OwnerCaptureTransport : public ReceiveTransport {
  public:
   OwnerCaptureTransport(webrtc::AudioTransport* transport,
-                        const std::atomic<uint64_t>& render_delay_receipt)
+                        const std::atomic<uint64_t>& render_delay_receipt,
+                        ReferenceGate& gate)
       : target_(transport), render_delay_receipt_(render_delay_receipt),
-        last_input_ms_(SteadyMilliseconds()) {}
+        gate_(gate), last_input_ms_(SteadyMilliseconds()) {}
 #if defined(VOICEROOM_RECEIVE_TEST)
   std::atomic<int> last_forwarded_delay_ms{-1};
   // A virtual microphone that records but never delivers a callback.
@@ -166,6 +182,14 @@ class AdmProxy::OwnerCaptureTransport : public ReceiveTransport {
 #if defined(VOICEROOM_RECEIVE_TEST)
     if (dead_virtual_input) return 0;
 #endif
+    if (frames > 0 && !gate_.Deliver()) {
+      last_input_ms_.store(SteadyMilliseconds(), std::memory_order_relaxed);
+#if defined(VOICEROOM_RECEIVE_TEST)
+      const int16_t unused[kVoiceTestFrame] = {};
+      VoiceTestDump('x', 0, 0, unused);
+#endif
+      return 0;
+    }
     const uint64_t receipt = render_delay_receipt_.load(std::memory_order_acquire);
     const int64_t now_ms = SteadyMilliseconds();
     const auto age_ms = now_ms - static_cast<int64_t>(receipt >> kRenderDelayTimestampShift);
@@ -189,6 +213,7 @@ class AdmProxy::OwnerCaptureTransport : public ReceiveTransport {
   // replacement, so its pointer is stable for the lifetime of these callbacks.
   webrtc::AudioTransport* const target_;
   const std::atomic<uint64_t>& render_delay_receipt_;
+  ReferenceGate& gate_;
   std::atomic<int64_t> last_input_ms_;
 };
 
@@ -471,6 +496,9 @@ bool AdmProxy::SetOwnerInput(bool enabled, const std::string& guid) {
     StopOwnerRenderDelaySampling();
     if (owner_input_) {
       const bool stopped = owner_input_->StopRecording() == 0;
+      // Stays closed until a device delivers, through a slow or failed open.
+      if (stopped) reference_gate->Close();
+      TraceReceiveOutput("input-closed", "");
       const bool terminated = owner_input_->Terminate() == 0;
       owner_input_ = nullptr;
       if (!stopped || !terminated) return false;
@@ -489,17 +517,25 @@ bool AdmProxy::SetOwnerInput(bool enabled, const std::string& guid) {
     if (std::getenv("VR_VOICE_TEST_VIRTUAL_OUTPUTS")) {
       // An isolated test must never open hardware, even for an unknown GUID.
       if (guid != "test-input:tone" && guid != "test-input:noise" && guid != "test-input:echo" &&
-          guid != "test-input:dead") return false;
+          guid != "test-input:echo2" && guid != "test-input:dead") {
+        return false;
+      }
       use_fixture = true;
       auto fixture = webrtc::make_ref_counted<SyntheticAudioDevice>(env_);
       if (guid == "test-input:noise") fixture->UseTestNoise();
-      if (guid == "test-input:echo") fixture->UseTestEchoInput();
+      if (guid == "test-input:echo" || guid == "test-input:echo2") fixture->UseTestEchoInput();
       candidate = std::move(fixture);
     }
 #endif
     if (!candidate) candidate = webrtc::CreateAudioDeviceModule(
         env_, webrtc::AudioDeviceModule::kPlatformDefaultAudio);
     if (!candidate || candidate->Init() != 0) return false;
+#if defined(VOICEROOM_RECEIVE_TEST)
+    // Opening a real microphone blocks this thread while playout goes on.
+    if (const char* open_ms = std::getenv("VR_VOICE_TEST_INPUT_OPEN_MS"); use_fixture && open_ms) {
+      webrtc::Thread::SleepMs(std::atoi(open_ms));
+    }
+#endif
 
     bool selected = use_fixture;
     if (!selected && guid.empty()) {
@@ -519,7 +555,7 @@ bool AdmProxy::SetOwnerInput(bool enabled, const std::string& guid) {
     std::atomic_store(&owner_processing->denoiser, std::move(denoiser));
     owner_processing->input_generation.fetch_add(1, std::memory_order_release);
     auto capture = std::make_unique<OwnerCaptureTransport>(
-        audio_transport_, owner_render_delay_receipt_);
+        audio_transport_, owner_render_delay_receipt_, *reference_gate);
 #if defined(VOICEROOM_RECEIVE_TEST)
     capture->dead_virtual_input = use_fixture && guid == "test-input:dead";
 #endif
@@ -530,6 +566,7 @@ bool AdmProxy::SetOwnerInput(bool enabled, const std::string& guid) {
       candidate->Terminate();
       return false;
     }
+    TraceReceiveOutput("input-opened", guid);
     input_transport_ = std::move(capture);
     owner_input_ = std::move(candidate);
     StartOwnerRenderDelaySampling();
@@ -550,6 +587,7 @@ bool AdmProxy::SwitchReceiveOutput(const std::string& guid) {
     }
 
     auto transport = std::make_unique<ReceiveTransport>();
+    if (owner_processing->software_dsp) transport->reference_gate = reference_gate.get();
     const bool virtual_output = IsVoiceTestOutput(guid);
 #if defined(VOICEROOM_RECEIVE_TEST)
     transport->stall_virtual_output = virtual_output && guid == "test-output:stalled";
@@ -749,6 +787,7 @@ int32_t AdmProxy::RegisterAudioCallback(webrtc::AudioTransport* transport) {
     if (owner_input_ && transport != audio_transport_) {
       StopOwnerRenderDelaySampling();
       owner_input_->StopRecording();
+      reference_gate->Close();
       owner_input_->Terminate();
       owner_input_ = nullptr;
     }
@@ -756,7 +795,17 @@ int32_t AdmProxy::RegisterAudioCallback(webrtc::AudioTransport* transport) {
 
     // Register with both ADMs so they're ready when we switch modes
     if (synthetic_adm_) {
-      synthetic_adm_->RegisterAudioCallback(transport);
+      // Deafened playout gives APM its reference through this device.
+      if (owner_processing->software_dsp) {
+        if (!synthetic_transport_) {
+          synthetic_transport_ = std::make_unique<ReceiveTransport>();
+          synthetic_transport_->reference_gate = reference_gate.get();
+        }
+        synthetic_transport_->Set(transport);
+        synthetic_adm_->RegisterAudioCallback(synthetic_transport_.get());
+      } else {
+        synthetic_adm_->RegisterAudioCallback(transport);
+      }
     }
     if (receive_transport_) {
       receive_transport_->Set(transport);

@@ -141,6 +141,7 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
   std::vector<int16_t> test_echo_render_buffer_;
   std::array<std::chrono::steady_clock::time_point, kTestRenderBufferFrames> test_echo_pulled_at_{};
   unsigned test_echo_render_count_ = 0;
+  uint32_t test_capture_blocks_ = 0;
   uint32_t noise_state_ = 1;
   bool test_fail_reinit_{false};
   unsigned test_playout_inits_ = 0;

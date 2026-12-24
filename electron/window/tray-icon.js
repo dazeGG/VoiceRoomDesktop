@@ -1,12 +1,13 @@
 'use strict';
 
-const { DEFAULT_APP_ICON_THEME, resolveAppIconPath, resolveTrayInCallIconPath } = require('../app-icon');
+const path = require('node:path');
 
-const WINDOWS_TRAY_ICON_PATH = resolveAppIconPath(DEFAULT_APP_ICON_THEME, { format: 'ico' });
-const WINDOWS_TRAY_IN_CALL_ICON_PATH = resolveTrayInCallIconPath(DEFAULT_APP_ICON_THEME);
+const ASSETS_DIR = path.join(__dirname, '..', '..', 'assets');
+const WINDOWS_TRAY_ICON_PATH = path.join(ASSETS_DIR, 'logo', 'icon.ico');
+const WINDOWS_TRAY_IN_CALL_ICON_PATH = path.join(ASSETS_DIR, 'call', 'tray-in-call.png');
 
-function resolveWindowsTrayIconPath({ inCall = false, theme = DEFAULT_APP_ICON_THEME } = {}) {
-  return inCall ? resolveTrayInCallIconPath(theme) : resolveAppIconPath(theme, { format: 'ico' });
+function resolveWindowsTrayIconPath({ inCall = false } = {}) {
+  return inCall ? WINDOWS_TRAY_IN_CALL_ICON_PATH : WINDOWS_TRAY_ICON_PATH;
 }
 
 module.exports = {

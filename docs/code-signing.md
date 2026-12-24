@@ -48,7 +48,7 @@ This desktop shell does not send telemetry on its own.
 
 Network access from the shell is limited to:
 
-- checking and downloading application updates from GitHub Releases
+- checking and downloading application updates from `https://dl.voiceroom.ru`
 - loading the configured VoiceRoom web application URL (`https://voiceroom.ru` in production builds)
 
 The hosted VoiceRoom web application has its own privacy policy and data handling.

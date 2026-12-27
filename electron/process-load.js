@@ -12,8 +12,15 @@ const { summarizeAppMetrics } = require('./diagnostics');
 // - systemBusyMs / systemTotalMs: every core's busy and total time from
 //   os.cpus(), the same counters the system's own CPU figure comes from.
 // The app's share of the whole computer is ΔappCpuMs / ΔsystemTotalMs.
+// The page may also ask what computer this is (processor model and installed
+// memory) to show it next to those readings; the shell sends it nowhere.
 
 const CHANNEL = 'desktop-load:get';
+const HARDWARE_CHANNEL = 'desktop-load:hardware';
+
+// Sizes computers are sold with. The system reports a bit less than installed:
+// firmware and integrated graphics keep a part for themselves.
+const MEMORY_SIZES_GB = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048];
 
 function createStartupTimings({ uptime = process.uptime } = {}) {
   const marks = {
@@ -32,6 +39,32 @@ function createStartupTimings({ uptime = process.uptime } = {}) {
 
 function memoryOnly({ cpuPercent, ...memory }) {
   return memory;
+}
+
+function cleanCpuModel(model) {
+  return String(model ?? '')
+    .replace(/\((?:r|tm|c)\)|[®™©]/gi, '')
+    .replace(/@\s*[\d.]+\s*[GM]Hz/gi, '')
+    .replace(/\b(?:\d+|dual|quad|six|eight|twelve|sixteen)[- ]core processor\b/gi, '')
+    .replace(/\bCPU\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function marketedMemoryGb(bytes) {
+  const gb = bytes / 1024 ** 3;
+  return MEMORY_SIZES_GB.reduce((best, size) => (Math.abs(size - gb) < Math.abs(best - gb) ? size : best));
+}
+
+function readHardware({ cpus, totalmem }) {
+  try {
+    const cpu = cleanCpuModel(cpus()[0]?.model);
+    const bytes = totalmem();
+    if (!cpu || !Number.isFinite(bytes) || bytes <= 0) return null;
+    return { cpu, memoryGb: marketedMemoryGb(bytes) };
+  } catch {
+    return null;
+  }
 }
 
 function createProcessLoad({ getAppMetrics, cpus, startupTimings = createStartupTimings() }) {
@@ -97,17 +130,23 @@ function configureProcessLoadIpc({ ipcMain, app, os, isTrustedFrame, startupTimi
     cpus: () => os.cpus(),
     startupTimings
   });
-  ipcMain.handle(CHANNEL, (event) => {
+  const handle = (channel, answer) => ipcMain.handle(channel, (event) => {
     if (!isTrustedFrame(event.senderFrame)) {
       throw new Error('Process load is only available for the configured VoiceRoom URL.');
     }
-    return load.read();
+    return answer();
   });
+  handle(CHANNEL, () => load.read());
+  handle(HARDWARE_CHANNEL, () => readHardware({ cpus: () => os.cpus(), totalmem: () => os.totalmem() }));
 }
 
 module.exports = {
   CHANNEL,
+  HARDWARE_CHANNEL,
+  cleanCpuModel,
   configureProcessLoadIpc,
   createProcessLoad,
-  createStartupTimings
+  createStartupTimings,
+  marketedMemoryGb,
+  readHardware
 };

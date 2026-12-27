@@ -278,10 +278,14 @@ For measurements, `VOICE_ROOM_PERF_LOG=1` writes one `Performance: voice=…, pr
 The configured VoiceRoom site can call `await window.voiceRoomDesktopLoad.read()`. The response contains:
 
 - `appCpuMs`, `systemBusyMs`, and `systemTotalMs` are cumulative CPU counters. Divide the change in `appCpuMs` by the change in `systemTotalMs` to get VoiceRoom's share of CPU time.
-- `memory.byType` groups the current Chromium processes by Electron process type. Each entry and `memory.total` contain `count` and `memoryMb` (summed working set). They also include `privateMemoryMb` when Electron reports private bytes. Memory values use 1,024 KB per MB and cover only Electron processes.
+- `memory.byType` groups the current Chromium processes by Electron process type. Each entry and `memory.total` contain `count` and `memoryMb` (summed working set, so memory shared between processes is counted once per process). They also include `privateMemoryMb` (summed private bytes, without that shared memory) when Electron reports them, which it does on Windows. Memory values use 1,024 KB per MB and cover only Electron processes.
 - `startup` contains `appReadyMs`, `mainWindowCreatedMs`, `mainWindowReadyToShowMs`, and `appDidFinishLoadMs` for the first successful load of the configured VoiceRoom site in the main window. Each mark is recorded once in milliseconds from process start and is `null` until it occurs.
 
 The shell exposes these readings locally. The hosted app can aggregate them into percentiles through its own analytics.
+
+`await window.voiceRoomDesktopLoad.hardware()` describes this computer as `{ cpu, memoryGb }`, or `null` when the system does not say. `cpu` is the processor model without trademark signs, clock speed and core count; `memoryGb` is the installed memory rounded to the nearest size computers are sold with. The shell sends it nowhere: the page shows it next to the readings.
+
+A link on the site to a file on another host, such as the VoiceRoom R installer on `dl.voiceroom.ru`, opens in the system browser, which downloads it. The shell neither saves nor runs it.
 
 The [Windows native voice benchmark](docs/native-voice-performance.md) measures the full isolated client process tree, including native helpers, alongside SFU CPU, memory and media traffic.
 

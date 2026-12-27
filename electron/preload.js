@@ -182,7 +182,8 @@ contextBridge.exposeInMainWorld('voiceRoomDesktopIdle', {
 });
 
 contextBridge.exposeInMainWorld('voiceRoomDesktopLoad', {
-  read: () => ipcRenderer.invoke('desktop-load:get')
+  read: () => ipcRenderer.invoke('desktop-load:get'),
+  hardware: () => ipcRenderer.invoke('desktop-load:hardware')
 });
 
 contextBridge.exposeInMainWorld('voiceRoomDesktopAutostart', {

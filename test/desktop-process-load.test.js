@@ -2,7 +2,16 @@
 
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
-const { CHANNEL, configureProcessLoadIpc, createProcessLoad, createStartupTimings } = require('../electron/process-load');
+const {
+  CHANNEL,
+  HARDWARE_CHANNEL,
+  cleanCpuModel,
+  configureProcessLoadIpc,
+  createProcessLoad,
+  createStartupTimings,
+  marketedMemoryGb,
+  readHardware
+} = require('../electron/process-load');
 
 const metric = (pid, seconds) => ({ pid, type: 'Tab', cpu: { cumulativeCPUUsage: seconds, percentCPUUsage: 0 } });
 const core = (busy, idle) => ({ times: { user: busy, nice: 0, sys: 0, idle, irq: 0 } });
@@ -102,5 +111,53 @@ describe('process load', () => {
     });
     trusted = false;
     assert.throws(() => handler(event), /only available/);
+  });
+});
+
+describe('computer description', () => {
+  const GB = 1024 ** 3;
+
+  it('strips trademark, clock and core-count noise from the processor model', () => {
+    for (const [model, expected] of [
+      ['Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz', 'Intel Core i7-10700K'],
+      ['11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz', '11th Gen Intel Core i7-1165G7'],
+      ['AMD Ryzen 7 5800X 8-Core Processor             ', 'AMD Ryzen 7 5800X'],
+      ['AMD FX(tm)-6300 Six-Core Processor', 'AMD FX-6300'],
+      ['AMD Ryzen 7 5700G with Radeon Graphics', 'AMD Ryzen 7 5700G with Radeon Graphics'],
+      ['Apple M2 Pro', 'Apple M2 Pro']
+    ]) {
+      assert.equal(cleanCpuModel(model), expected);
+    }
+  });
+
+  it('rounds installed memory to the size computers are sold with', () => {
+    for (const [reported, expected] of [[3.9, 4], [7.8, 8], [11.8, 12], [15.7, 16], [31.9, 32], [63.8, 64]]) {
+      assert.equal(marketedMemoryGb(reported * GB), expected);
+    }
+  });
+
+  it('is null when the system gives no processor or memory', () => {
+    const cpus = () => [{ model: 'Apple M2' }];
+    assert.deepEqual(readHardware({ cpus, totalmem: () => 16 * GB }), { cpu: 'Apple M2', memoryGb: 16 });
+    assert.equal(readHardware({ cpus: () => [], totalmem: () => 16 * GB }), null);
+    assert.equal(readHardware({ cpus: () => [{ model: ' ' }], totalmem: () => 16 * GB }), null);
+    assert.equal(readHardware({ cpus, totalmem: () => 0 }), null);
+    assert.equal(readHardware({ cpus: () => { throw new Error('unavailable'); }, totalmem: () => 16 * GB }), null);
+  });
+
+  it('answers only a trusted VoiceRoom frame', () => {
+    const handlers = new Map();
+    let trusted = true;
+    configureProcessLoadIpc({
+      ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+      app: { getAppMetrics: () => [] },
+      os: { cpus: () => [{ model: 'Intel(R) Core(TM) i5-12400' }], totalmem: () => 15.7 * GB },
+      isTrustedFrame: () => trusted
+    });
+    assert.deepEqual([...handlers.keys()], [CHANNEL, HARDWARE_CHANNEL]);
+    const handler = handlers.get(HARDWARE_CHANNEL);
+    assert.deepEqual(handler({ senderFrame: {} }), { cpu: 'Intel Core i5-12400', memoryGb: 16 });
+    trusted = false;
+    assert.throws(() => handler({ senderFrame: {} }), /only available/);
   });
 });

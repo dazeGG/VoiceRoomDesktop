@@ -190,9 +190,11 @@ test('preload installs desktop markers without native capture contract modules',
   assert.deepEqual(invoked.at(-1), ['desktop-idle:get-system-idle-time']);
 
   const load = exposed.get('voiceRoomDesktopLoad');
-  assert.deepEqual(Object.keys(load), ['read']);
+  assert.deepEqual(Object.keys(load), ['read', 'hardware']);
   load.read();
   assert.deepEqual(invoked.at(-1), ['desktop-load:get']);
+  load.hardware();
+  assert.deepEqual(invoked.at(-1), ['desktop-load:hardware']);
 
   const overlay = exposed.get('voiceRoomDesktopOverlay');
   assert.deepEqual(Object.keys(overlay), [

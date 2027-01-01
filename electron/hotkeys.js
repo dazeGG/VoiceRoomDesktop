@@ -99,7 +99,7 @@ function createRegistrationResult(active, backend = 'none', configurationId = 0)
   };
 }
 
-function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeHotkeys = null, globalPushToTalk, log = console }) {
+function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeHotkeys = null, globalPushToTalk, exclusiveNative = false, log = console }) {
   let ipcMain = null;
   let owner = null;
   let ownerLifecycleListeners = [];
@@ -366,6 +366,14 @@ function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeH
         const nativeRegistered = new Set(nativeResult.registered);
         for (const action of nativeRegistered) nativeRegistrations.add(action);
         result.registered.push(...nativeRegistered);
+        if (exclusiveNative) {
+          result.backend = 'native';
+          result.failed.push(...nativeResult.failed);
+          if (currentBindings['push-to-talk'] && !nativeRegistered.has('push-to-talk')) {
+            result.unsupported.push('push-to-talk');
+          }
+          return result;
+        }
 
         const fallbackBindings = Object.fromEntries(
           GLOBAL_ACTIONS

@@ -60,6 +60,7 @@ function createOverlayController({
   log = console,
   callControls,
   platform = process.platform,
+  supported = true,
   processPid = process.pid,
   appUrl = '',
   createForegroundWatcher: createWatcher = createForegroundWatcher,
@@ -116,6 +117,7 @@ function createOverlayController({
     // Older web apps only know showNames.
     return {
       ...settings,
+      ...(!supported ? { enabled: false, supported: false } : {}),
       allowedExecutables: [...settings.allowedExecutables],
       showNames: settings.nameMode !== 'never'
     };
@@ -398,6 +400,7 @@ function createOverlayController({
   }
 
   function syncWindow() {
+    if (!supported) return;
     if (disposing) return;
     syncWatcher();
     if (isVisibleNow()) showWindow();
@@ -447,7 +450,7 @@ function createOverlayController({
   }
 
   function startPreview() {
-    if (disposing) return { ok: false, previewMs: 0, settings: getSettings() };
+    if (!supported || disposing) return { ok: false, previewMs: 0, settings: getSettings() };
     clearPreview();
     previewing = true;
     syncWindow();
@@ -578,7 +581,8 @@ function createOverlayController({
   function getStatus() {
     const watcherStatus = watcher.getStatus?.() || {};
     return {
-      enabled: settings.enabled === true,
+      enabled: supported && settings.enabled === true,
+      ...(!supported ? { supported: false } : {}),
       game: activeGame?.name || '',
       visible: Boolean(overlayWindow && !overlayWindow.isDestroyed?.() && overlayWindow.isVisible?.()),
       watcher: watcherRunning ? watcherStatus.backend || 'unknown' : 'stopped'

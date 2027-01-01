@@ -2,8 +2,9 @@
 
 const { t } = require('../localization');
 
-const { BrowserWindow, desktopCapturer, webContents } = require('electron');
+const { app, BrowserWindow, desktopCapturer, webContents } = require('electron');
 const path = require('node:path');
+const { isWayland } = require('../app/linux-desktop');
 const { getNativeAudioCapabilities } = require('../native/audio');
 const {
   getScreenQualityMaxHeight,
@@ -56,9 +57,13 @@ function serializeDesktopSource(source) {
 
 function getDesktopAudioCapabilities() {
   const nativeCapabilities = getNativeAudioCapabilities();
+  const capabilities = { label: t('streamAudio'), ...nativeCapabilities };
+  if (process.platform !== 'linux') return capabilities;
   return {
-    label: t('streamAudio'),
-    ...nativeCapabilities
+    ...capabilities,
+    modes: { none: true, safeSystem: nativeCapabilities.modes.safeSystem === true, loopback: false },
+    recommendedMode: nativeCapabilities.modes.safeSystem ? 'safe-system' : 'none',
+    requiresEchoFallbackWarning: false
   };
 }
 
@@ -75,7 +80,7 @@ function setPendingDesktopCaptureSource(frameKey, source, audioOptions = 'loopba
   }, DESKTOP_CAPTURE_PENDING_TTL_MS);
   timer.unref?.();
 
-  const audioCapture = normalizeDesktopAudioCapture(source, audioOptions, getNativeAudioCapabilities());
+  const audioCapture = normalizeDesktopAudioCapture(source, audioOptions, getNativeAudioCapabilities(), process.platform);
   const fpsId = normalizeScreenFpsId(normalizedCaptureOptions.fpsId);
   const fps = Number(fpsId);
   const qualityId = normalizeScreenQualityId(normalizedCaptureOptions.qualityId);
@@ -154,14 +159,23 @@ function takeGrantedDesktopCapture(frame) {
   return granted;
 }
 
-async function getDesktopCaptureSources() {
+function usesPortalPicker({ platform = process.platform, env = process.env, commandLine = app?.commandLine } = {}) {
+  // WebRTC checks the desktop session independently of Ozone. An XWayland
+  // window can therefore still get a delegated PipeWire source list.
+  return isWayland({ platform, env, commandLine })
+    || (platform === 'linux' && env.XDG_SESSION_TYPE === 'wayland' && Boolean(env.WAYLAND_DISPLAY));
+}
+
+async function getDesktopCaptureSources({ portal = usesPortalPicker() } = {}) {
   const sources = await desktopCapturer
     .getSources({
-      fetchWindowIcons: true,
-      thumbnailSize: { height: 360, width: 640 },
+      fetchWindowIcons: !portal,
+      thumbnailSize: portal ? { height: 0, width: 0 } : { height: 360, width: 640 },
       types: ['screen', 'window']
     })
     .catch((error) => {
+      // Electron 44 rejects with this string when the delegated dialog closes.
+      if (portal && error === 'Failed to get sources.') return [];
       if (process.platform === 'darwin') {
         openMacScreenCaptureSettings();
         throw createMacScreenCaptureAccessError(error);
@@ -173,7 +187,7 @@ async function getDesktopCaptureSources() {
     openMacScreenCaptureSettings();
     throw createMacScreenCaptureAccessError();
   }
-  return sources.filter((source) => !isOwnDesktopCaptureSource(source));
+  return portal ? sources.slice(0, 1) : sources.filter((source) => !isOwnDesktopCaptureSource(source));
 }
 
 function isOwnDesktopCaptureSource(source) {
@@ -194,7 +208,7 @@ function getOwnDesktopCaptureSourceIds() {
 // know", never "gone": the check must not stop a share that would have started.
 // One retry covers a window that is briefly off the list while it repaints.
 async function isDesktopCaptureWindowSourceGone(sourceId) {
-  if (!String(sourceId || '').startsWith('window:')) return false;
+  if (usesPortalPicker() || !String(sourceId || '').startsWith('window:')) return false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const listed = await desktopCapturer.getSources({
@@ -214,6 +228,7 @@ async function isDesktopCaptureWindowSourceGone(sourceId) {
 // Re-reads the list for an open picker and keeps the snapshot that resolves the
 // final choice in step with it.
 async function refreshDesktopCapturePickerSources(session) {
+  if (session.portal) return session.sources;
   const sources = await getDesktopCaptureSources();
   if (session.settled) return session.sources;
   session.sources = sources;
@@ -244,7 +259,7 @@ function clearDesktopCaptureSourceSnapshot(frameKey) {
 
 async function getDesktopCaptureSourceForSelection(frameKey, sourceId) {
   const snapshotSource = getDesktopCaptureSourceFromSnapshot(frameKey, sourceId);
-  if (snapshotSource) return snapshotSource;
+  if (snapshotSource || usesPortalPicker()) return snapshotSource;
 
   const sources = await getDesktopCaptureSources();
   return sources.find((source) => source.id === sourceId) || null;
@@ -342,9 +357,10 @@ function getPickerOverlayBounds(parentWindow) {
 
 function openDesktopCapturePickerWindow(parentWindow, sources, options = {}) {
   const sessionId = String(nextDesktopCapturePickerSessionId++);
-  const overlayBounds = getPickerOverlayBounds(parentWindow);
+  const overlayBounds = options.portal || isWayland({ commandLine: app?.commandLine })
+    ? null : getPickerOverlayBounds(parentWindow);
   const pickerWindow = new BrowserWindow({
-    ...(overlayBounds || { height: 760, width: 1040 }),
+    ...(options.portal ? { height: 232, width: 880 } : overlayBounds || { height: 760, width: 1040 }),
     // Transparent only while the picker is an overlay; otherwise the kit --vr-bg.
     backgroundColor: overlayBounds ? '#00000000' : WINDOW_BACKGROUND,
     frame: false,
@@ -388,6 +404,7 @@ function openDesktopCapturePickerWindow(parentWindow, sources, options = {}) {
       defaultQualityId: normalizeScreenQualityId(options.qualityId),
       defaultStreamAudioEnabled: options.streamAudioEnabled !== false,
       frameKey: options.frameKey || '',
+      portal: options.portal === true,
       reject,
       resolve,
       sessionId,
@@ -472,6 +489,7 @@ module.exports = {
   getDesktopCapturePickerSessionForEvent,
   getDesktopCaptureSourceForSelection,
   getDesktopCaptureSources,
+  usesPortalPicker,
   clearChromiumCaptureOwners,
   getStreamAudioWindow,
   isDesktopCaptureBusy,

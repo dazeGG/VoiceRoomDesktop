@@ -1,5 +1,6 @@
 'use strict';
 
+const { desktopEntry, linuxDesktopId, writeDesktopFileIfChanged, xdgHome } = require('./app/linux-desktop');
 const { HIDDEN_LAUNCH_ARG } = require('./app/launch-mode');
 const { SETTINGS_FILE, createDesktopSettingsStore } = require('./desktop-settings');
 
@@ -16,12 +17,14 @@ function createAutostartController({
   platform = process.platform,
   env = process.env,
   execPath = process.execPath,
+  desktopId = linuxDesktopId(),
   log = console
 }) {
   const settingsStore = createDesktopSettingsStore({ app, fs, log, path });
 
   function isSupported() {
-    return app.isPackaged === true && (platform === 'win32' || platform === 'darwin');
+    return app.isPackaged === true && (platform === 'win32' || platform === 'darwin'
+      || (platform === 'linux' && path.posix.isAbsolute(env.APPIMAGE || '')));
   }
 
   function readStoredSettings() {
@@ -45,7 +48,37 @@ function createAutostartController({
     };
   }
 
+  function linuxLoginItemPath() {
+    const configHome = xdgHome(env.XDG_CONFIG_HOME, app.getPath('home'), '.config');
+    return path.posix.join(configHome, 'autostart', desktopId + '.desktop');
+  }
+
+  function readLinuxLoginItem() {
+    try {
+      return fs.readFileSync(linuxLoginItemPath(), 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
+    }
+  }
+
+  function refreshLinuxLoginItem(appImage = env.APPIMAGE) {
+    if (platform !== 'linux' || !isSupported()) return;
+    try {
+      const existing = readLinuxLoginItem();
+      if (existing && !/^Hidden\s*=\s*true\s*$/m.test(existing)) {
+        applyLoginItem(true, readStoredSettings().startMinimized, appImage);
+      }
+    } catch (error) {
+      log.warn?.('Failed to refresh the AppImage login item:', error);
+    }
+  }
+
   function readOpenAtLogin(startMinimized) {
+    if (platform === 'linux') {
+      const entry = readLinuxLoginItem();
+      return Boolean(entry) && !/^Hidden\s*=\s*true\s*$/m.test(entry);
+    }
     if (platform !== 'win32') {
       return app.getLoginItemSettings().openAtLogin === true;
     }
@@ -81,7 +114,17 @@ function createAutostartController({
     }
   }
 
-  function applyLoginItem(openAtLogin, startMinimized) {
+  function applyLoginItem(openAtLogin, startMinimized, appImage = env.APPIMAGE) {
+    if (platform === 'linux') {
+      const file = linuxLoginItemPath();
+      if (!openAtLogin) {
+        fs.rmSync(file, { force: true });
+        return;
+      }
+      const entry = desktopEntry({ appImage, id: desktopId, startMinimized });
+      writeDesktopFileIfChanged(file, entry, fs);
+      return;
+    }
     if (platform === 'win32') {
       // Turning autostart off keeps the Run entry and marks it disabled, the
       // same state Task Manager writes, so the app switch and Task Manager
@@ -110,7 +153,7 @@ function createAutostartController({
       writeStoredSettings({ startMinimized });
       // Windows stores the hidden-launch flag inside the Run entry itself, so a
       // changed preference re-registers the entry while autostart stays on.
-      const hiddenArgChanged = platform === 'win32' && openAtLogin && startMinimized !== current.startMinimized;
+      const hiddenArgChanged = platform !== 'darwin' && openAtLogin && startMinimized !== current.startMinimized;
       if (openAtLogin !== current.openAtLogin || hiddenArgChanged) {
         applyLoginItem(openAtLogin, startMinimized);
       }
@@ -176,6 +219,7 @@ function createAutostartController({
     getSettings,
     migrateLegacyLoginItem,
     readStoredSettings,
+    refreshLinuxLoginItem,
     setSettings
   };
 }

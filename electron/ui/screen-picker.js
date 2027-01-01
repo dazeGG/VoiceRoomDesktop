@@ -39,6 +39,8 @@ const fallbackState = {
 
 const state = {
   appAudioSupported: false,
+  streamAudioSupported: true,
+  portal: false,
   // The chosen window was closed before start; shown instead of the list.
   gone: false,
   mode: 'games',       // 'games' (30fps) | 'text' (5fps)
@@ -81,9 +83,18 @@ async function init() {
 
   const pickerState = await getPickerState();
   state.appAudioSupported = pickerState.appAudioSupported === true;
+  state.streamAudioSupported = pickerState.streamAudioSupported !== false;
+  state.portal = pickerState.portal === true;
+  if (state.portal) {
+    elements.tabs.hidden = true;
+    document.querySelector('#pickerTitle').textContent = t('pickerOptionsTitle');
+    document.querySelector('.screen-picker-shell').classList.add('screen-picker-shell--portal');
+    elements.tabpanel.hidden = true;
+  }
+  elements.soundGroup.hidden = !state.streamAudioSupported;
   state.qualityId = pickerState.defaultQualityId === 'high' ? 'high' : 'balanced';
   state.mode = pickerState.defaultFpsId === '5' ? 'text' : 'games';
-  state.muted = pickerState.defaultStreamAudioEnabled === false;
+  state.muted = !state.streamAudioSupported || pickerState.defaultStreamAudioEnabled === false;
   state.soundByType = { screen: 'all', window: state.appAudioSupported ? 'window' : 'all' };
   state.sources = pickerState.sources || [];
   state.sourceType = state.sources.some((source) => source.type === 'screen') ? 'screen' : 'window';
@@ -221,10 +232,12 @@ function render() {
     state.selectedSourceId = firstSourceId('window');
   }
 
-  refreshTabs();
+  if (!state.portal) {
+    refreshTabs();
+    renderSources();
+    renderEmptyState();
+  }
   refreshFooter();
-  renderSources();
-  renderEmptyState();
   updateStartButton();
 }
 
@@ -260,7 +273,7 @@ function runEmptyAction() {
 }
 
 async function refreshSources() {
-  if (!window.voiceRoomScreenPicker?.refresh) return;
+  if (state.portal || !window.voiceRoomScreenPicker?.refresh) return;
   elements.emptyAction.disabled = true;
   try {
     const next = await window.voiceRoomScreenPicker.refresh();

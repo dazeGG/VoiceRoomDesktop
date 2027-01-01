@@ -1,5 +1,7 @@
 'use strict';
 
+const { linuxDesktopId, LINUX_ICON } = require('./electron/app/linux-desktop');
+
 const buildHash = (process.env.VOICE_ROOM_BUILD_HASH || '').trim();
 const outputDir = (process.env.VOICE_ROOM_DIST_DIR || 'dist').trim();
 // Dev builds (prerelease tags / `--dev`) ship a lightweight artifact set with no
@@ -59,6 +61,7 @@ module.exports = {
     'electron/window/state.js',
     'electron/app/bootstrap.js',
     'electron/app/launch-mode.js',
+    'electron/app/linux-desktop.js',
     'electron/build-profile.json',
     'electron/desktop-capture/index.js',
     'electron/desktop-capture/state.js',
@@ -193,6 +196,21 @@ module.exports = {
     'node_modules/lucide/dist/umd/lucide.min.js',
     'package.json'
   ],
+  toolsets: { appimage: '1.0.3' },
+  linux: {
+    publish: { ...updates('linux'), channel: 'latest' },
+    target: [{ target: 'AppImage', arch: ['x64'] }],
+    artifactName: artifactBase.replace('${os}-${arch}', 'linux-x64') + '.AppImage',
+    category: 'Network;Chat',
+    icon: LINUX_ICON,
+    executableName: linuxDesktopId(isDevBuild),
+    desktop: {
+      entry: {
+        StartupWMClass: linuxDesktopId(isDevBuild),
+        MimeType: `x-scheme-handler/${isDevBuild ? 'voiceroom-dev' : 'voiceroom'};`
+      }
+    }
+  },
   mac: {
     publish: updates('mac'),
     category: 'public.app-category.social-networking',

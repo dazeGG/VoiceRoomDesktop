@@ -16,9 +16,11 @@ function shouldKeepFile(name) {
   const isOurArtifact = name.startsWith(`${ARTIFACT_SLUG}-${version}-`);
 
   // Installers are always the deliverable.
-  if (isOurArtifact && /\.(?:dmg|exe|zip)$/i.test(name)) return true;
+  if (isOurArtifact && /\.(?:dmg|exe|zip|appimage)$/i.test(name)) return true;
 
-  // Dev builds are lightweight — just the installers, no auto-update plumbing.
+  if (name === 'latest-linux.yml') return true;
+
+  // Other dev targets keep only the installers. The Linux dev shell skips its feed.
   if (isDevBuild) return false;
 
   // Stable builds also keep the auto-update feed + differential blockmaps.

@@ -23,7 +23,9 @@ function shouldRunUpdateGateState({
   appPath = '',
   buildProfile = null,
   platform = process.platform,
-  macAutoUpdateEnabled = MAC_AUTO_UPDATE_ENABLED
+  macAutoUpdateEnabled = MAC_AUTO_UPDATE_ENABLED,
+  appImage = process.env.APPIMAGE,
+  canWrite = (file) => fs.accessSync(file, fs.constants.W_OK)
 } = {}) {
   if (!isPackaged || previewEnabled) return false;
 
@@ -31,6 +33,16 @@ function shouldRunUpdateGateState({
   if (profile?.channel === 'dev') return false;
 
   if (platform === 'darwin' && !macAutoUpdateEnabled) return false;
+  if (platform === 'linux') {
+    if (!path.isAbsolute(appImage || '')) return false;
+    try {
+      canWrite(appImage);
+      // AppImageUpdater replaces the file via a rename in its parent directory.
+      canWrite(path.dirname(appImage));
+    } catch {
+      return false;
+    }
+  }
 
   return true;
 }

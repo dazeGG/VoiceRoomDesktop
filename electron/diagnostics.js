@@ -15,6 +15,7 @@ function sanitizeContextId(value) {
 
 function resolvePackageType({ env = {}, isPackaged, platform }) {
   if (!isPackaged) return 'unpackaged';
+  if (platform === 'linux' && env.APPIMAGE) return 'appimage';
   if (platform === 'darwin') return 'mac';
   if (platform === 'win32') return env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'nsis';
   return platform;

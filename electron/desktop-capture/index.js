@@ -32,7 +32,8 @@ const {
   setPendingDesktopCaptureSource,
   setStreamAudioWindow,
   storeDesktopCaptureSourceSnapshot,
-  takeGrantedDesktopCapture
+  takeGrantedDesktopCapture,
+  usesPortalPicker
 } = desktopCaptureState;
 const {
   ensureMacMicrophoneAccess,
@@ -70,13 +71,15 @@ function configureDesktopCaptureIpc() {
     }
 
     const parentWindow = BrowserWindow.fromWebContents(event.sender);
-    const sources = await getDesktopCaptureSources();
+    const portal = usesPortalPicker();
+    const sources = await getDesktopCaptureSources({ portal });
     if (!sources.length) {
+      if (portal) return { cancelled: true, ok: false };
       throw new Error(t('noSources'));
     }
 
     // frameKey comes last: the page must not choose which snapshot the picker refreshes.
-    const selection = await openDesktopCapturePickerWindow(parentWindow, sources, { ...options, frameKey });
+    const selection = await openDesktopCapturePickerWindow(parentWindow, sources, { ...options, frameKey, portal });
     if (selection.cancelled) {
       return {
         cancelled: true,
@@ -94,7 +97,7 @@ function configureDesktopCaptureIpc() {
       fpsId: selection.fpsId,
       qualityId: selection.qualityId
     });
-    setStreamAudioWindow(frameKey, selection.appAudioOnly ? getWindowSourceHandle(source.id) : 0);
+    setStreamAudioWindow(frameKey, process.platform === 'win32' && selection.appAudioOnly ? getWindowSourceHandle(source.id) : 0);
 
     return {
       audioCapture,
@@ -105,7 +108,7 @@ function configureDesktopCaptureIpc() {
       profileId: createScreenProfileId(selection.qualityId, selection.fpsId),
       qualityId: selection.qualityId,
       source: serializeDesktopSource(source),
-      streamAudioEnabled: selection.streamAudioEnabled
+      streamAudioEnabled: process.platform === 'linux' ? audioCapture.mode === 'safe-system' : selection.streamAudioEnabled
     };
   });
 
@@ -291,6 +294,8 @@ function serializePickerState(session) {
   return {
     // Only the Windows audio helper can capture a single app.
     appAudioSupported: process.platform === 'win32',
+    streamAudioSupported: process.platform !== 'linux' || getDesktopAudioCapabilities().modes.safeSystem === true,
+    portal: session.portal,
     defaultFpsId: session.defaultFpsId,
     defaultQualityId: session.defaultQualityId,
     defaultStreamAudioEnabled: session.defaultStreamAudioEnabled,
@@ -314,7 +319,7 @@ function configureScreenPickerIpc() {
     const normalized = normalizeDesktopCapturePickerSelection(selection);
     // The window may have been closed while the picker was open. Say so and keep
     // the picker open instead of failing the share.
-    if (await isDesktopCaptureWindowSourceGone(normalized.sourceId)) {
+    if (!session.portal && await isDesktopCaptureWindowSourceGone(normalized.sourceId)) {
       return { ok: false, reason: 'source-gone' };
     }
     resolveDesktopCapturePickerSession(session, normalized);

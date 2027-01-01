@@ -444,7 +444,8 @@ describe('update window', () => {
       assert.equal(options.resizable, false);
       assert.equal(options.minimizable, false);
       assert.equal(options.maximizable, false);
-      assert.equal(options.titleBarStyle, process.platform === 'darwin' ? 'hiddenInset' : 'hidden');
+      const titleBars = { darwin: 'hiddenInset', linux: 'default' };
+      assert.equal(options.titleBarStyle, titleBars[process.platform] ?? 'hidden');
       if (process.platform === 'win32') assert.equal(options.titleBarOverlay.height, 31);
       assert.equal(loaded.options.query.theme, 'graphite-volt');
       assert.ok(loaded.options.query.locale);

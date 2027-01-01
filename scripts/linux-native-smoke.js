@@ -160,7 +160,6 @@ async function audio() {
   process.env.PIPEWIRE_RUNTIME_DIR = privateRuntime;
   process.env.PIPEWIRE_REMOTE = 'pipewire-0';
   process.env.PULSE_SERVER = 'unix:' + path.join(privateRuntime, 'pulse/native');
-  process.env.PULSE_RUNTIME_PATH = path.join(privateRuntime, 'pulse');
 
   try {
     const silent = launch(exe, ['--safe-system', '--exclude-pid', String(process.pid)], { stdio: ['ignore', 'ignore', 'pipe'] });

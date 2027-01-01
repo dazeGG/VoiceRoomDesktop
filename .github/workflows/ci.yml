@@ -75,12 +75,14 @@ jobs:
         run: npx --no install-electron
 
       - name: Build Linux AppImage
+        id: appimage
         run: npm run build:linux
 
       - name: Run native Linux helper smoke test
         run: node scripts/linux-native-smoke.js
 
       - name: Run packaged Linux startup smoke test
+        if: ${{ !cancelled() && steps.appimage.outcome == 'success' }}
         run: |
           # The hosted runner can allow Chromium to use its user namespace sandbox.
           if ! unshare -Ur true; then sudo sysctl -w kernel.unprivileged_userns_clone=1; fi
@@ -100,6 +102,7 @@ jobs:
           ' _ "$artifact"
 
       - name: Upload Linux artifacts
+        if: ${{ !cancelled() && steps.appimage.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: VoiceRoom-Linux-${{ github.sha }}

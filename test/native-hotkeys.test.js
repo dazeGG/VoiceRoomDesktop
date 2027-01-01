@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
@@ -312,7 +313,7 @@ test('replacement fails closed until a late helper exit is confirmed', async () 
 });
 
 test('helper lookup rejects unsupported platforms without probing paths', () => {
-  assert.deepEqual(findNativeHotkeyHelper({ platform: 'linux' }), {
+  assert.deepEqual(findNativeHotkeyHelper({ platform: 'freebsd' }), {
     candidates: [],
     path: '',
     reason: 'platform-unsupported'
@@ -362,4 +363,86 @@ test('platform helpers preserve release events, layout-independent keys, and for
   assert.match(build, /\[output, '-verify_arch', 'x86_64'\]/);
   assert.match(build, /minimumMacOSTarget = '12\.0'/);
   assert.match(build, /'-target', hostTarget/);
+});
+
+test('Linux lookup finds a packaged executable, and Wayland can finish after the ordinary timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voiceroom-hotkeys-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const resourcesPath = path.join(dir, 'resources');
+  const appPath = path.join(resourcesPath, 'app.asar');
+  const helper = path.join(resourcesPath, 'app.asar.unpacked', 'native', 'bin', 'linux', 'VoiceRoomHotkeys');
+  fs.mkdirSync(path.dirname(helper), { recursive: true });
+  fs.writeFileSync(helper, '', { mode: 0o755 });
+  fs.mkdirSync(path.join(appPath, 'electron'), { recursive: true });
+  fs.writeFileSync(path.join(appPath, 'electron', 'build-profile.json'), '{"channel":"dev"}');
+
+  const children = [];
+  const calls = [];
+  const backend = createNativeHotkeyBackend({
+    appPath,
+    resourcesPath,
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland', DISPLAY: ':1' },
+    spawn(executable, args) {
+      calls.push({ executable, args });
+      const child = createChild();
+      children.push(child);
+      return child;
+    }
+  });
+  const start = async (code, index) => {
+    const promise = backend.start({ 'push-to-talk': binding(code) });
+    await new Promise(resolve => setImmediate(resolve));
+    const child = children[index];
+    t.mock.timers.tick(3100);
+    assert.equal(child.stdin.ended, false);
+    child.stdout.write('{"event":"ready","registered":["push-to-talk"],"failed":[]}\n');
+    assert.deepEqual((await promise).registered, ['push-to-talk']);
+  };
+
+  await start('KeyK', 0);
+  await start('KeyK', 1);
+  await start('KeyJ', 2);
+  assert.deepEqual(calls, [
+    { executable: helper, args: ['--binding', 'push-to-talk|KeyK|CS', '--app-id', 'ru.dazinho.voiceroom.dev'] },
+    { executable: helper, args: ['--binding', 'push-to-talk|KeyK|CS', '--app-id', 'ru.dazinho.voiceroom.dev'] },
+    { executable: helper, args: ['--binding', 'push-to-talk|KeyJ|CS', '--app-id', 'ru.dazinho.voiceroom.dev', '--rebind', 'true'] }
+  ]);
+  assert.equal(await backend.stop(), true);
+});
+
+test('Linux preserves each portal failure when the helper immediately exits', async () => {
+  const child = createChild();
+  const backend = createNativeHotkeyBackend({
+    platform: 'linux',
+    env: { WAYLAND_DISPLAY: 'wayland-0' },
+    helperPath: 'helper',
+    spawn: () => child
+  });
+  const promise = backend.start({ 'push-to-talk': binding('KeyK'), 'mic-mute': binding('KeyM') });
+  await new Promise(resolve => setImmediate(resolve));
+  child.emit('exit', 0, null);
+  const failed = ['push-to-talk', 'mic-mute'].map(action => ({ action, reason: 'portal-global-shortcuts-unavailable' }));
+  child.stdout.write(JSON.stringify({ event: 'ready', registered: [], failed }) + '\n');
+  child.finish();
+  assert.deepEqual(await promise, { available: true, reason: '', registered: [], failed });
+  assert.equal(await backend.stop(), true);
+});
+
+test('X11 keeps the ordinary timeout even if Wayland is also in the environment', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const child = createChild();
+  const backend = createNativeHotkeyBackend({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' },
+    helperPath: 'helper',
+    spawn: () => child
+  });
+  const promise = backend.start({ 'push-to-talk': binding('KeyK') });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(3000);
+  assert.equal((await promise).reason, 'helper-timeout');
+  assert.equal(child.stdin.ended, true);
+  assert.equal(await backend.stop(), true);
 });

@@ -87,6 +87,32 @@ function buildMacOS() {
   fs.chmodSync(output, 0o755);
 }
 
+function buildLinux() {
+  if (process.platform !== 'linux') {
+    console.error('Linux native audio helper must be built on Linux.');
+    process.exit(1);
+  }
+  const flags = spawnSync('pkg-config', ['--cflags', '--libs', 'libpipewire-0.3'], {
+    cwd: rootDir,
+    encoding: 'utf8'
+  });
+  if (flags.status !== 0) {
+    console.error(flags.error?.message || flags.stderr || 'pkg-config failed.');
+    process.exit(flags.status || 1);
+  }
+  const systemFlags = flags.stdout.trim().split(/\s+/).filter(Boolean).flatMap(flag =>
+    flag.startsWith('-I') ? ['-isystem', flag.slice(2)] : [flag]);
+  const outputDir = path.join(binDir, 'linux');
+  ensureDir(outputDir);
+  const output = path.join(outputDir, 'SafeSystemAudioCapture');
+  run('g++', [
+    '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+    path.join(nativeDir, 'linux', 'SafeSystemAudioCapture.cpp'),
+    '-o', output,
+    ...systemFlags
+  ]);
+}
+
 function buildWindows(options = {}) {
   const source = path.join(nativeDir, 'windows', 'SafeSystemAudioCapture.cpp');
   const outputDir = path.join(binDir, 'windows');
@@ -124,9 +150,10 @@ function buildWindows(options = {}) {
 }
 
 const targets = process.argv.slice(2);
-const requestedTargets = targets.length ? targets : [process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : ''];
+const requestedTargets = targets.length ? targets : [process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : process.platform === 'linux' ? 'linux' : ''];
 
 for (const target of requestedTargets) {
   if (target === 'mac' || target === '--mac') buildMacOS();
   if (target === 'win' || target === '--win') buildWindows({ required: true });
+  if (target === 'linux' || target === '--linux') buildLinux();
 }

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const Module = require('node:module');
+const path = require('node:path');
 const { describe, it } = require('node:test');
 
 class FakeChild extends EventEmitter {
@@ -43,13 +44,14 @@ class FakeSender extends EventEmitter {
   }
 }
 
-function loadAudioHarness() {
+function loadAudioHarness({ platform = 'win32', helperExists = true, socketPath } = {}) {
   const originalLoad = Module._load;
   const originalSetTimeout = global.setTimeout;
   const originalClearTimeout = global.clearTimeout;
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
   const modulePath = require.resolve('../electron/native/audio');
   const children = [];
+  const checkedSockets = [];
   const timeouts = new Set();
 
   global.setTimeout = (callback, delay) => {
@@ -58,7 +60,7 @@ function loadAudioHarness() {
     return timer;
   };
   global.clearTimeout = (timer) => timeouts.delete(timer);
-  Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
+  Object.defineProperty(process, 'platform', { configurable: true, value: platform });
   delete require.cache[modulePath];
   Module._load = function patchedLoad(request, parent, isMain) {
     if (request === 'electron') return { app: { getAppPath: () => 'C:\\VoiceRoom', on() {} } };
@@ -72,7 +74,15 @@ function loadAudioHarness() {
       };
     }
     if (request === 'node:fs') {
-      return { accessSync() {}, constants: { X_OK: 1 }, existsSync: () => true };
+      return {
+        accessSync() {},
+        constants: { X_OK: 1 },
+        existsSync: () => helperExists,
+        statSync(candidate) {
+          checkedSockets.push(candidate);
+          return { isSocket: () => candidate === socketPath };
+        }
+      };
     }
     if (request === '../logger') return { error() {}, info() {}, warn() {} };
     return originalLoad.call(this, request, parent, isMain);
@@ -90,6 +100,7 @@ function loadAudioHarness() {
     const audio = require('../electron/native/audio');
     return {
       audio,
+      checkedSockets,
       children,
       cleanup,
       runTimeouts(delay) {
@@ -232,5 +243,78 @@ describe('native stream audio helper restarts', { concurrency: false }, () => {
     } finally {
       harness.cleanup();
     }
+  });
+});
+
+describe('Linux safe system audio availability', { concurrency: false }, () => {
+  function withAudio(env, options, run) {
+    const keys = ['PIPEWIRE_REMOTE', 'PIPEWIRE_RUNTIME_DIR', 'XDG_RUNTIME_DIR'];
+    const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    const harness = loadAudioHarness({ platform: 'linux', ...options });
+    try {
+      for (const key of keys) {
+        if (env[key]) process.env[key] = env[key];
+        else delete process.env[key];
+      }
+      run(harness);
+    } finally {
+      harness.cleanup();
+      for (const key of keys) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+    }
+  }
+
+  it('uses the configured PipeWire directory and sends the Electron process tree root', () => {
+    const runtime = path.resolve('runtime');
+    const socketPath = path.join(runtime, 'other');
+    withAudio({ PIPEWIRE_RUNTIME_DIR: runtime, XDG_RUNTIME_DIR: path.resolve('xdg'), PIPEWIRE_REMOTE: 'other' },
+      { socketPath }, ({ audio, checkedSockets, children }) => {
+        assert.deepEqual(audio.getNativeAudioCapabilities(), {
+          modes: { loopback: false, none: true, safeSystem: true },
+          nativeSafeLoopback: true,
+          platform: 'linux',
+          reason: '',
+          recommendedMode: 'safe-system',
+          requiresEchoFallbackWarning: false
+        });
+        assert.deepEqual(checkedSockets, [socketPath]);
+        assert.equal(audio.hasNativeSafeLoopbackAudio(), true);
+        audio.startSafeSystemAudioCapture(new FakeSender(), { targetPid: 123 });
+        assert.deepEqual(children[0].args, ['--safe-system', '--exclude-pid', String(process.pid)]);
+      });
+  });
+
+  it('accepts an absolute socket path and defaults to pipewire-0 in the XDG runtime directory', () => {
+    const runtime = path.resolve('xdg');
+    const absolute = path.join(runtime, 'custom');
+    withAudio({ PIPEWIRE_REMOTE: absolute }, { socketPath: absolute }, ({ audio }) => {
+      assert.equal(audio.hasNativeSafeLoopbackAudio(), true);
+    });
+    withAudio({ XDG_RUNTIME_DIR: runtime }, { socketPath: path.join(runtime, 'pipewire-0') }, ({ audio }) => {
+      assert.equal(audio.hasNativeSafeLoopbackAudio(), true);
+    });
+  });
+
+  it('reports disabled audio when the helper or PipeWire socket is missing', () => {
+    const disabled = reason => ({
+      modes: { loopback: false, none: true, safeSystem: false },
+      nativeSafeLoopback: false,
+      platform: 'linux',
+      reason,
+      recommendedMode: 'none',
+      requiresEchoFallbackWarning: false
+    });
+    const env = { XDG_RUNTIME_DIR: path.resolve('xdg') };
+    withAudio(env, { helperExists: false }, ({ audio, checkedSockets }) => {
+      assert.deepEqual(audio.getNativeAudioCapabilities(), disabled('helper-missing'));
+      assert.deepEqual(checkedSockets, []);
+    });
+    withAudio(env, {}, ({ audio, children }) => {
+      assert.deepEqual(audio.getNativeAudioCapabilities(), disabled('pipewire-unavailable'));
+      assert.throws(() => audio.startSafeSystemAudioCapture(new FakeSender()), { code: 'pipewire-unavailable' });
+      assert.deepEqual(children, []);
+    });
   });
 });

@@ -6,7 +6,6 @@ const { promisify } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path').posix;
 
-const runCommand = promisify(execFile);
 const LINUX_ICON = 'assets/logo/icon.png';
 
 function linuxDesktopId(dev = false) {
@@ -88,7 +87,7 @@ async function writeIfChanged(file, contents, io) {
   }
 }
 
-async function installLinuxDesktopEntry({ appImage, dataHome, id, scheme, iconPath, io = fs, run = runCommand }) {
+async function installLinuxDesktopEntry({ appImage, dataHome, id, scheme, iconPath, io = fs, run = promisify(execFile) }) {
   const icon = await io.readFile(iconPath);
   const iconSize = icon.readUInt32BE(16) + 'x' + icon.readUInt32BE(20);
   await writeIfChanged(path.join(dataHome, 'icons/hicolor', iconSize, 'apps', id + '.png'), icon, io);

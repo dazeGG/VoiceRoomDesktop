@@ -22,18 +22,19 @@ function getNativeAudioCapabilities() {
   const helperLookup = findSafeSystemAudioHelper();
   const helperPath = helperLookup.path;
   const nativeSafeLoopback = Boolean(helperPath);
+  const linux = process.platform === 'linux';
 
   return {
     modes: {
-      loopback: true,
+      loopback: !linux,
       none: true,
       safeSystem: nativeSafeLoopback
     },
     nativeSafeLoopback,
     platform: process.platform,
-    recommendedMode: nativeSafeLoopback ? 'safe-system' : 'loopback',
+    recommendedMode: nativeSafeLoopback ? 'safe-system' : linux ? 'none' : 'loopback',
     reason: nativeSafeLoopback ? '' : helperLookup.reason,
-    requiresEchoFallbackWarning: !nativeSafeLoopback
+    requiresEchoFallbackWarning: !linux && !nativeSafeLoopback
   };
 }
 
@@ -49,7 +50,7 @@ function findSafeSystemAudioHelper() {
     ? 'windows'
     : process.platform === 'darwin'
       ? 'macos'
-      : '';
+      : process.platform === 'linux' ? 'linux' : '';
 
   if (!platformDir) {
     return {
@@ -80,6 +81,9 @@ function findSafeSystemAudioHelper() {
   });
 
   const match = checkedCandidates.find((candidate) => candidate.exists && candidate.executable && !candidate.skipped);
+  if (match && process.platform === 'linux' && !hasPipeWireSocket()) {
+    return { candidates: checkedCandidates, path: '', reason: 'pipewire-unavailable' };
+  }
   return {
     candidates: checkedCandidates,
     path: match?.path || '',
@@ -89,6 +93,18 @@ function findSafeSystemAudioHelper() {
         ? 'helper-not-executable'
         : 'helper-missing'
   };
+}
+
+function hasPipeWireSocket() {
+  const remote = process.env.PIPEWIRE_REMOTE || 'pipewire-0';
+  const runtime = process.env.PIPEWIRE_RUNTIME_DIR || process.env.XDG_RUNTIME_DIR;
+  const socket = path.isAbsolute(remote) ? remote : runtime && path.join(runtime, remote);
+  if (!socket) return false;
+  try {
+    return fs.statSync(socket).isSocket();
+  } catch {
+    return false;
+  }
 }
 
 function canExecute(candidate) {
@@ -137,7 +153,7 @@ function startSafeSystemAudioCapture(sender, options = {}) {
     sender,
     senderDestroyedListener: null,
     stopped: false,
-    target: options.targetWindow ? 'app' : 'system'
+    target: process.platform !== 'linux' && options.targetWindow ? 'app' : 'system'
   };
   activeSession = session;
 
@@ -272,9 +288,11 @@ function rememberSession(session) {
 }
 
 function getSafeSystemAudioHelperArgs(options = {}) {
-  // Pass the main process PID so the macOS helper can exclude the entire VoiceRoom
-  // process tree from the system-audio capture (mirrors Windows EXCLUDE_TARGET_PROCESS_TREE).
-  if (process.platform === 'darwin') return ['--safe-system', '--exclude-pid', String(process.pid)];
+  // Pass the main process PID so the helper can exclude the entire VoiceRoom
+  // process tree from the system-audio capture.
+  if (process.platform === 'darwin' || process.platform === 'linux') {
+    return ['--safe-system', '--exclude-pid', String(process.pid)];
+  }
 
   if (process.platform === 'win32') {
     const targetPid = Number.isInteger(options.targetPid) && options.targetPid > 0

@@ -212,6 +212,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Download Electron binary
+        run: npx --no install-electron
+
       - name: Build Linux AppImage
         run: npm run ${{ needs.validate.outputs.prerelease == 'true' && 'build:linux:dev' || 'build:linux' }}
 

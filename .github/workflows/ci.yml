@@ -71,6 +71,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Download Electron binary
+        run: npx --no install-electron
+
       - name: Build Linux AppImage
         run: npm run build:linux
 

@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <utility>
+#include <vector>
 #include <map>
 #include <set>
 #include <sstream>
@@ -125,8 +126,6 @@ struct Capture {
   pw_main_loop* main = nullptr;
   pw_core* core = nullptr;
   pw_filter* stream = nullptr;
-  void* leftPort = nullptr;
-  void* rightPort = nullptr;
   pw_registry* registry = nullptr;
   spa_hook coreListener{};
   spa_hook streamListener{};
@@ -134,8 +133,15 @@ struct Capture {
   std::map<uint32_t, Object> objects;
   std::map<uint32_t, Props> ports;
   std::map<uint32_t, Props> graph;
-  using Edge = std::pair<uint32_t, uint32_t>;
-  std::map<Edge, pw_proxy*> links;
+  struct Input {
+    std::string name;
+    void* port;
+    unsigned channels;
+    pw_proxy* link = nullptr;
+  };
+  std::map<uint32_t, Input> inputs;
+  uint64_t inputSerial = 0;
+  std::vector<std::array<float, 2>> mixed;
   Clock::time_point lastAudio = Clock::now();
   Clock::time_point lastAncestry = Clock::now();
   std::array<unsigned char, FrameBytes> tail{};
@@ -249,52 +255,62 @@ struct Capture {
     for (const auto& [id, pid] : playback) {
       permitted.emplace(id, !unsafe.count(pid) && outsideTree(pid, excluded));
     }
-    std::map<std::string, uint32_t> inputs;
+    std::map<uint32_t, unsigned> desired;
+    std::map<std::string, uint32_t> capturePorts;
     for (const auto& [id, port] : ports) {
-      if (number(prop(port, "node.id")) == static_cast<int>(capture) && is(port, "port.direction", "in")) {
-        inputs.emplace(prop(port, "audio.channel"), id);
+      const auto nodeId = number(prop(port, "node.id"));
+      if (nodeId == static_cast<int>(capture) && is(port, "port.direction", "in")) {
+        capturePorts.emplace(prop(port, "port.name"), id);
+        continue;
       }
-    }
-
-    std::set<Edge> desired;
-    for (const auto& [id, port] : ports) {
-      const auto node = permitted.find(number(prop(port, "node.id")));
+      const auto node = permitted.find(nodeId);
       if (node == permitted.end() || !node->second || !is(port, "port.direction", "out")
           || is(port, "port.monitor", "true") || is(port, "port.control", "true")) continue;
       const std::string channel = prop(port, "audio.channel");
-      const auto left = inputs.find("FL");
-      const auto right = inputs.find("FR");
-      if (left == inputs.end() || right == inputs.end()) continue;
-      // Preserve front stereo, fold side/rear channels toward their side,
-      // and duplicate mono/center. Omit LFE and unlabelled auxiliary ports.
+      unsigned channels = 0;
+      // Preserve stereo, fold side/rear toward their side, and duplicate
+      // mono/center. Omit LFE and unlabelled auxiliary ports.
       if (channel == "FL" || channel == "SL" || channel == "RL" || channel == "FLC"
-          || channel == "MONO" || channel == "FC" || channel == "RC") desired.emplace(id, left->second);
+          || channel == "MONO" || channel == "FC" || channel == "RC") channels |= 1;
       if (channel == "FR" || channel == "SR" || channel == "RR" || channel == "FRC"
-          || channel == "MONO" || channel == "FC" || channel == "RC") desired.emplace(id, right->second);
+          || channel == "MONO" || channel == "FC" || channel == "RC") channels |= 2;
+      if (channels) desired.emplace(id, channels);
     }
 
-    for (auto it = links.begin(); it != links.end();) {
+    for (auto it = inputs.begin(); it != inputs.end();) {
       if (desired.count(it->first)) {
         ++it;
       } else {
-        pw_proxy_destroy(it->second);
-        it = links.erase(it);
+        if (it->second.link) pw_proxy_destroy(it->second.link);
+        pw_filter_remove_port(it->second.port);
+        it = inputs.erase(it);
       }
     }
     if (!allowNew) return;
-    for (const auto& edge : desired) {
-      if (links.count(edge)) continue;
-      const auto output = std::to_string(edge.first);
-      const auto input = std::to_string(edge.second);
+    for (const auto& [source, channels] : desired) {
+      auto input = inputs.find(source);
+      if (input == inputs.end()) {
+        auto name = "capture_" + std::to_string(++inputSerial);
+        auto* port = pw_filter_add_port(stream, PW_DIRECTION_INPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
+          pw_properties_new("format.dsp", "32 bit float mono audio", "port.name", name.c_str(), nullptr),
+          nullptr, 0);
+        if (port) inputs.emplace(source, Input{std::move(name), port, channels});
+        continue;
+      }
+      input->second.channels = channels;
+      if (input->second.link) continue;
+      const auto target = capturePorts.find(input->second.name);
+      if (target == capturePorts.end()) continue;
+      const auto output = std::to_string(source);
+      const auto port = std::to_string(target->second);
       pw_properties* props = pw_properties_new(
-        "link.output.node", prop(ports.at(edge.first), "node.id"), "link.output.port", output.c_str(),
-        "link.input.node", prop(ports.at(edge.second), "node.id"), "link.input.port", input.c_str(),
+        "link.output.node", prop(ports.at(source), "node.id"), "link.output.port", output.c_str(),
+        "link.input.node", prop(ports.at(target->second), "node.id"), "link.input.port", port.c_str(),
         "link.passive", "true", nullptr);
       if (!props) continue;
-      auto* link = static_cast<pw_proxy*>(pw_core_create_object(core, "link-factory",
+      input->second.link = static_cast<pw_proxy*>(pw_core_create_object(core, "link-factory",
         PW_TYPE_INTERFACE_Link, PW_VERSION_LINK, &props->dict, 0));
       pw_properties_free(props);
-      if (link) links.emplace(edge, link);
     }
   }
 };
@@ -412,9 +428,22 @@ void onProcess(void* data, spa_io_position* position) {
   if (!position || position->clock.rate.num != 1 || !position->clock.rate.denom
       || position->clock.duration > UINT32_MAX) return;
   const auto frames = static_cast<uint32_t>(position->clock.duration);
-  const auto* left = static_cast<const float*>(pw_filter_get_dsp_buffer(capture.leftPort, frames));
-  const auto* right = static_cast<const float*>(pw_filter_get_dsp_buffer(capture.rightPort, frames));
-  if (!capture.settled || capture.links.empty() || (!left && !right)) {
+  // Each playback port has its own tap. Mix explicitly instead of relying
+  // on multiple links feeding a single application DSP input in PipeWire.
+  const bool captureAudio = capture.settled && frames != 0;
+  if (captureAudio) capture.mixed.assign(frames, {});
+  bool haveSamples = false;
+  for (const auto& entry : capture.inputs) {
+    const auto& input = entry.second;
+    const auto* samples = static_cast<const float*>(pw_filter_get_dsp_buffer(input.port, frames));
+    if (!captureAudio || !input.link || !samples) continue;
+    haveSamples = true;
+    for (uint32_t i = 0; i < frames; ++i) {
+      if (input.channels & 1) capture.mixed[i][0] += samples[i];
+      if (input.channels & 2) capture.mixed[i][1] += samples[i];
+    }
+  }
+  if (!haveSamples) {
     capture.rate = 0;
     return;
   }
@@ -426,12 +455,12 @@ void onProcess(void* data, spa_io_position* position) {
   if (rate != capture.rate) {
     capture.rate = rate;
     capture.phase = 0;
-    capture.previous = {left && frames ? left[0] : 0, right && frames ? right[0] : 0};
+    capture.previous = capture.mixed.front();
   }
   std::array<float, 1024> interleaved;
   size_t used = 0;
   for (uint32_t i = 0; i < frames; ++i) {
-    const std::array<float, 2> current{left ? left[i] : 0, right ? right[i] : 0};
+    const auto& current = capture.mixed[i];
     capture.phase += 48000;
     while (capture.phase >= rate) {
       capture.phase -= rate;
@@ -464,7 +493,7 @@ void onTimer(void* data, uint64_t) {
     capture.lastAncestry = now;
     capture.reconcile(capture.settled);
   }
-  if (!capture.settled || capture.links.empty() || now - capture.lastAudio >= std::chrono::milliseconds(100)) {
+  if (!capture.settled || capture.inputs.empty() || now - capture.lastAudio >= std::chrono::milliseconds(100)) {
     const std::array<float, SilenceFrames * 2> silence{};
     capture.writeFrames(silence.data(), sizeof(silence));
   }
@@ -506,19 +535,10 @@ int run(Capture& capture) {
   if (!capture.registry || !capture.stream) {
     capture.fail("Unable to connect to the PipeWire audio server.");
   } else {
-    // Build fixed DSP ports directly. Unlike an audio adapter they do not
-    // need a node Format set by a session manager during link negotiation.
+    // The filter owns its DSP ports directly. Link setup does not require
+    // a session manager to configure a stream adapter.
     pw_filter_add_listener(capture.stream, &capture.streamListener, &streamEvents, &capture);
-    capture.leftPort = pw_filter_add_port(capture.stream, PW_DIRECTION_INPUT,
-      PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
-      pw_properties_new("format.dsp", "32 bit float mono audio", "audio.channel", "FL", "port.name", "input_FL", nullptr),
-      nullptr, 0);
-    capture.rightPort = pw_filter_add_port(capture.stream, PW_DIRECTION_INPUT,
-      PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
-      pw_properties_new("format.dsp", "32 bit float mono audio", "audio.channel", "FR", "port.name", "input_FR", nullptr),
-      nullptr, 0);
-    if (!capture.leftPort || !capture.rightPort
-        || pw_filter_connect(capture.stream, PW_FILTER_FLAG_NONE, nullptr, 0) < 0) {
+    if (pw_filter_connect(capture.stream, PW_FILTER_FLAG_NONE, nullptr, 0) < 0) {
       capture.fail("Unable to connect the PipeWire capture stream.");
     } else {
       auto* timer = pw_loop_add_timer(loop, onTimer, &capture);
@@ -532,7 +552,9 @@ int run(Capture& capture) {
       if (timer) pw_loop_destroy_source(loop, timer);
     }
   }
-  for (const auto& entry : capture.links) pw_proxy_destroy(entry.second);
+  for (const auto& entry : capture.inputs) {
+    if (entry.second.link) pw_proxy_destroy(entry.second.link);
+  }
   for (auto& entry : capture.objects) {
     if (entry.second.proxy) pw_proxy_destroy(entry.second.proxy);
   }

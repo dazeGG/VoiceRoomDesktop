@@ -19,7 +19,7 @@ audio provenance across private routing outside the visible PipeWire graph.
 Stereo and mono playback are supported. Center and surround ports fold into
 stereo, and LFE and unlabelled auxiliary ports are omitted.
 
-The two DSP input ports run at the PipeWire graph rate. The helper converts
+Each playback port has a dedicated DSP input at the PipeWire graph rate. The helper mixes those inputs into stereo, converts
 that rate to 48 kHz when needed and writes interleaved little-endian Float32
 stereo to stdout. It writes silence while idle. Its stderr reports the format
 and any capture errors or warnings as JSON lines.

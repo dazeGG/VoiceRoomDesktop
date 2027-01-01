@@ -3,6 +3,7 @@
 #include <spa/node/io.h>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -29,6 +31,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t FrameBytes = 2 * sizeof(float);
 constexpr size_t SilenceFrames = 480;
+constexpr size_t MaxQuantumFrames = 65536;
 
 void event(const char* type, const char* message) {
   std::fprintf(stderr, "{\"event\":\"%s\",\"message\":\"%s\"}\n", type, message);
@@ -118,7 +121,7 @@ struct Capture {
   int sync = 0;
   int status = 0;
   bool ready = false;
-  bool settled = false;
+  std::atomic<bool> settled{false};
   uint32_t rate = 0;
   uint64_t phase = 0;
   std::array<float, 2> previous{};
@@ -139,6 +142,8 @@ struct Capture {
     unsigned channels;
     pw_proxy* link = nullptr;
   };
+  std::mutex sampleMutex;
+  bool outputFailed = false;
   std::map<uint32_t, Input> inputs;
   uint64_t inputSerial = 0;
   std::vector<std::array<float, 2>> mixed;
@@ -166,7 +171,7 @@ struct Capture {
   ssize_t writeBytes(const void* data, size_t size) {
     ssize_t n;
     do { n = write(STDOUT_FILENO, data, size); } while (n < 0 && errno == EINTR);
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) stop();
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) outputFailed = true;
     return n;
   }
 
@@ -277,6 +282,7 @@ struct Capture {
       if (channels) desired.emplace(id, channels);
     }
 
+    const std::lock_guard lock(sampleMutex);
     for (auto it = inputs.begin(); it != inputs.end();) {
       if (desired.count(it->first)) {
         ++it;
@@ -426,7 +432,12 @@ void onState(void* data, pw_filter_state, pw_filter_state state, const char*) {
 void onProcess(void* data, spa_io_position* position) {
   auto& capture = *static_cast<Capture*>(data);
   if (!position || position->clock.rate.num != 1 || !position->clock.rate.denom
-      || position->clock.duration > UINT32_MAX) return;
+      || position->clock.duration > MaxQuantumFrames) return;
+  // PipeWire 0.3.48 does not reliably deliver fresh DSP buffers through
+  // the deferred main-loop callback. Process in the graph callback and
+  // skip a quantum rather than blocking on a topology change.
+  const std::unique_lock lock(capture.sampleMutex, std::try_to_lock);
+  if (!lock.owns_lock()) return;
   const auto frames = static_cast<uint32_t>(position->clock.duration);
   // Each playback port has its own tap. Mix explicitly instead of relying
   // on multiple links feeding a single application DSP input in PipeWire.
@@ -435,13 +446,23 @@ void onProcess(void* data, spa_io_position* position) {
   bool haveSamples = false;
   for (const auto& entry : capture.inputs) {
     const auto& input = entry.second;
-    const auto* samples = static_cast<const float*>(pw_filter_get_dsp_buffer(input.port, frames));
-    if (!captureAudio || !input.link || !samples) continue;
-    haveSamples = true;
-    for (uint32_t i = 0; i < frames; ++i) {
-      if (input.channels & 1) capture.mixed[i][0] += samples[i];
-      if (input.channels & 2) capture.mixed[i][1] += samples[i];
+    auto* buffer = pw_filter_dequeue_buffer(input.port);
+    if (!buffer) continue;
+    if (captureAudio && input.link && buffer->buffer->n_datas == 1) {
+      const auto& audio = buffer->buffer->datas[0];
+      if (audio.data && audio.chunk && !(audio.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)
+          && audio.chunk->offset <= audio.maxsize && audio.chunk->offset % sizeof(float) == 0) {
+        const auto size = std::min(audio.chunk->size, audio.maxsize - audio.chunk->offset);
+        const auto count = std::min<size_t>(frames, size / sizeof(float));
+        const auto* samples = static_cast<const float*>(audio.data) + audio.chunk->offset / sizeof(float);
+        haveSamples |= count > 0;
+        for (size_t i = 0; i < count; ++i) {
+          if (input.channels & 1) capture.mixed[i][0] += samples[i];
+          if (input.channels & 2) capture.mixed[i][1] += samples[i];
+        }
+      }
     }
+    pw_filter_queue_buffer(input.port, buffer);
   }
   if (!haveSamples) {
     capture.rate = 0;
@@ -493,6 +514,11 @@ void onTimer(void* data, uint64_t) {
     capture.lastAncestry = now;
     capture.reconcile(capture.settled);
   }
+  const std::lock_guard lock(capture.sampleMutex);
+  if (capture.outputFailed) {
+    capture.stop();
+    return;
+  }
   if (!capture.settled || capture.inputs.empty() || now - capture.lastAudio >= std::chrono::milliseconds(100)) {
     const std::array<float, SilenceFrames * 2> silence{};
     capture.writeFrames(silence.data(), sizeof(silence));
@@ -538,7 +564,8 @@ int run(Capture& capture) {
     // The filter owns its DSP ports directly. Link setup does not require
     // a session manager to configure a stream adapter.
     pw_filter_add_listener(capture.stream, &capture.streamListener, &streamEvents, &capture);
-    if (pw_filter_connect(capture.stream, PW_FILTER_FLAG_NONE, nullptr, 0) < 0) {
+    capture.mixed.reserve(MaxQuantumFrames);
+    if (pw_filter_connect(capture.stream, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0) {
       capture.fail("Unable to connect the PipeWire capture stream.");
     } else {
       auto* timer = pw_loop_add_timer(loop, onTimer, &capture);
@@ -552,8 +579,14 @@ int run(Capture& capture) {
       if (timer) pw_loop_destroy_source(loop, timer);
     }
   }
-  for (const auto& entry : capture.inputs) {
-    if (entry.second.link) pw_proxy_destroy(entry.second.link);
+  if (capture.stream) pw_filter_set_active(capture.stream, false);
+  {
+    const std::lock_guard lock(capture.sampleMutex);
+    capture.settled = false;
+    for (auto& entry : capture.inputs) {
+      if (entry.second.link) pw_proxy_destroy(entry.second.link);
+      entry.second.link = nullptr;
+    }
   }
   for (auto& entry : capture.objects) {
     if (entry.second.proxy) pw_proxy_destroy(entry.second.proxy);

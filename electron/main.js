@@ -21,6 +21,7 @@ const { createBackgroundThrottlingController } = require('./window/background-th
 const { createSystemEventsController } = require('./system-events');
 const { createUpdateBridge } = require('./update-bridge');
 const { consumeRelaunchIntent, resolveStartHidden, writeRelaunchIntent } = require('./app/launch-mode');
+const { LINUX_ICON, desktopEntry, hasLinuxTrayHost, installLinuxDesktopEntry, isWayland, linuxDesktopId, writeDesktopFileIfChanged, xdgHome } = require('./app/linux-desktop');
 const { createKeepAwakeController } = require('./keep-awake');
 const { getNativeCaptureCapabilities, getNativeCaptureState } = require('./native/capture');
 const { createBackgroundUpdateController } = require('./policies/update-background');
@@ -49,7 +50,7 @@ const { getWindowsCaptureFeaturePolicy } = require('./policies/windows-capture')
 const { openAdminInBrowser } = require('./window/open-admin');
 const { createWindowLifecycleController } = require('./window/lifecycle');
 const { createWindowStateController } = require('./window/state');
-const { resolveWindowsTrayIconPath } = require('./window/tray-icon');
+const { resolveLinuxTrayIconPath, resolveWindowsTrayIconPath } = require('./window/tray-icon');
 const { configureSpellChecker, installContextMenu } = require('./window/context-menu');
 const { configureMacApplicationMenu, disableWindowsApplicationMenu } = require('./window/menu-policy');
 const { createDevDiagnosticsController } = require('./dev/diagnostics');
@@ -90,9 +91,8 @@ const WINDOWS_HW_ENCODER_DISABLED_CHROMIUM_FEATURES = [
 // realtime heartbeat; with it off, hidden timers still run every second or two.
 const disabledChromiumFeatures = ['IntensiveWakeUpThrottling'];
 
-if (process.platform === 'linux') {
-  app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal');
-}
+const linux = process.platform === 'linux';
+// Electron 44 enables GlobalShortcutsPortal on Wayland by default.
 
 // Windows cursor-on-stream status quo: BOTH stock Chromium backends show a
 // cursor while apps hide it. WGC lets Windows bake the real cursor into the
@@ -151,6 +151,8 @@ const APP_URL = process.env.VOICE_ROOM_URL || runtimeConfig.voiceRoomUrl || '';
 const TRUSTED_ORIGIN = getOriginFromUrl(APP_URL);
 setTrustedOrigin(TRUSTED_ORIGIN);
 const buildProfile = readBuildProfile(app.getAppPath());
+const desktopId = linuxDesktopId(!app.isPackaged || buildProfile?.channel === 'dev');
+if (linux) app.setDesktopName(desktopId + '.desktop');
 const enableNativeVoice = process.platform === 'win32' && process.arch === 'x64'
   && process.env.VOICE_ROOM_NATIVE_VOICE !== '0' && TRUSTED_ORIGIN && TRUSTED_ORIGIN !== 'null';
 const nativeVoiceFlag = (name, packaged) => (process.env[name] ?? (packaged === true ? '1' : '0')) === '1';
@@ -253,7 +255,9 @@ const windowLifecycle = createWindowLifecycleController({
   Tray,
   app,
   platform: process.platform,
-  resolveTrayIconPath: resolveWindowsTrayIconPath
+  resolveTrayIconPath: linux ? resolveLinuxTrayIconPath : resolveWindowsTrayIconPath,
+  checkTrayHost: hasLinuxTrayHost,
+  log
 });
 
 const windowState = createWindowStateController({
@@ -274,13 +278,14 @@ const desktopHotkeys = createDesktopHotkeyController({
   globalShortcut,
   isTrustedFrame,
   log,
-  nativeHotkeys: createNativeHotkeyBackend({ app, log })
+  nativeHotkeys: createNativeHotkeyBackend({ app, log }),
+  exclusiveNative: linux
 });
 
 const keepAwake = createKeepAwakeController({ powerSaveBlocker, log });
 desktopHotkeys.onVoiceActiveChange((active) => keepAwake.setVoiceActive(active));
 
-const autostart = createAutostartController({ app, fs, log, path });
+const autostart = createAutostartController({ app, desktopId, fs, log, path });
 const desktopSettings = createDesktopSettingsStore({ app, fs, log, path });
 // Statistics go only from packaged builds (or on request), so development runs
 // never feed a real server's numbers.
@@ -317,6 +322,7 @@ const appTheme = createAppThemeController({
 setThemeSource(() => appTheme.getTheme());
 let backgroundUpdates = null;
 let launchInProgress = null;
+let linuxLaunchRequestedVisible = false;
 // Replaced by the guarded launcher once the single-instance lock is held.
 let requestLaunch = () => Promise.resolve();
 
@@ -350,6 +356,7 @@ const overlay = createOverlayController({
   onGameModeChange: systemEvents.setGameMode,
   path,
   platform: process.platform,
+  supported: !isWayland({ commandLine: app.commandLine }),
   screen: {
     getCursorScreenPoint: () => require('electron').screen.getCursorScreenPoint(),
     getDisplayNearestPoint: (point) => require('electron').screen.getDisplayNearestPoint(point),
@@ -559,6 +566,11 @@ const appBootstrap = createAppBootstrap({
     callSurfaces.attachWindow(window);
     attachStatisticsSignals(window);
     overlay.attachMainWindow(window);
+    if (linux) {
+      window.once('ready-to-show', () => {
+        if (linuxLaunchRequestedVisible) windowLifecycle.restoreMainWindow();
+      });
+    }
     installContextMenu(window, { Menu, clipboard, log });
     configureSpellChecker(window.webContents.session, { log });
   },
@@ -571,7 +583,8 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  const portablePath = process.platform === 'win32' ? process.env.PORTABLE_EXECUTABLE_FILE : '';
+  const portablePath = linux ? process.env.APPIMAGE
+    : process.platform === 'win32' ? process.env.PORTABLE_EXECUTABLE_FILE : '';
   const memoryWatchdog = createMemoryWatchdog({
     app,
     fs,
@@ -599,6 +612,7 @@ if (!gotLock) {
   });
 
   app.on('second-instance', (_event, argv) => {
+    if (linux) linuxLaunchRequestedVisible = true;
     windowLifecycle.restoreMainWindow();
     deepLinks.handleArgv(argv);
   });
@@ -643,7 +657,7 @@ if (!gotLock) {
 
     const relaunchIntent = consumeRelaunchIntent({ fs, path, userDataPath: app.getPath('userData') });
     // A link click is an explicit request to see the app, even at login.
-    if (deepLinks.hasInitialLink()) return false;
+    if (deepLinks.hasInitialLink() || (linux && (linuxLaunchRequestedVisible || !windowLifecycle.hasTray()))) return false;
     let loginItemSettings = null;
     if (process.platform === 'darwin' && app.isPackaged) {
       try {
@@ -713,7 +727,7 @@ if (!gotLock) {
 
   deepLinks.captureInitialArgv(process.argv);
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     startupTimings.mark('appReadyMs');
     localeController.initialize();
     configureMacApplicationMenu({ menu: Menu, statisticsToggle });
@@ -760,7 +774,33 @@ if (!gotLock) {
       overlay.configureIpc({ ipcMain, isTrustedFrame });
       diagnostics.configureIpc({ ipcMain, isTrustedFrame });
       deepLinks.configureIpc({ ipcMain });
-      if (!PICKER_PREVIEW_ENABLED) deepLinks.registerProtocol();
+      if (!PICKER_PREVIEW_ENABLED) {
+        if (linux && app.isPackaged && path.isAbsolute(process.env.APPIMAGE || '')) {
+          const dataHome = xdgHome(process.env.XDG_DATA_HOME, app.getPath('home'), '.local/share');
+          setImmediate(() => autostart.refreshLinuxLoginItem());
+          void installLinuxDesktopEntry({
+            appImage: process.env.APPIMAGE,
+            dataHome,
+            id: desktopId,
+            scheme: protocolScheme,
+            iconPath: path.join(app.getAppPath(), LINUX_ICON)
+          }).catch((error) => log.warn('Failed to install Linux desktop integration:', error));
+          if (shouldRunUpdateGateState({ isPackaged: app.isPackaged, buildProfile })) {
+            require('electron-updater').autoUpdater.on('appimage-filename-updated', (appImage) => {
+              // An update on quit can move the versioned file without launching it again.
+              try {
+                const file = path.join(dataHome, 'applications', desktopId + '.desktop');
+                writeDesktopFileIfChanged(file, desktopEntry({ appImage, id: desktopId, scheme: protocolScheme }), fs);
+              } catch (error) {
+                log.warn('Failed to refresh the AppImage launcher after an update:', error);
+              }
+              autostart.refreshLinuxLoginItem(appImage);
+            });
+          }
+        } else if (!linux) {
+          deepLinks.registerProtocol();
+        }
+      }
     } catch (error) {
       log.error('Application service setup failed:', error);
       app.quit();
@@ -769,6 +809,7 @@ if (!gotLock) {
 
     // Local bookkeeping and a detached send: never waits on the network.
     desktopStatistics.start();
+    if (linux && !PICKER_PREVIEW_ENABLED) await windowLifecycle.installTray();
     launchApplication({ startHidden: resolveInitialStartHidden() }).catch((error) => {
       log.error('Application launch failed:', error);
       app.quit();
@@ -791,7 +832,10 @@ if (!gotLock) {
 }
 
 app.on('window-all-closed', () => {
-  if (windowLifecycle.shouldQuitForWindowAllClosed()) {
+  if (linux) {
+    // The updater closes its splash just before bootstrap creates the main window.
+    setImmediate(() => { if (BrowserWindow.getAllWindows().length === 0) app.quit(); });
+  } else if (windowLifecycle.shouldQuitForWindowAllClosed()) {
     app.quit();
   }
 });

@@ -1,5 +1,7 @@
 'use strict';
 
+const { isWayland } = require('./app/linux-desktop');
+
 const { getLocale, t } = require('./localization');
 
 const BADGE_CHANNEL = 'desktop-attention:set-badge-count';
@@ -200,6 +202,8 @@ function configureDesktopAttentionIpc({
       app.dock.bounce(options?.critical === true ? 'critical' : 'informational');
       return { ok: true, requested: true };
     }
+
+    if (isWayland({ platform, commandLine: app.commandLine })) return { ok: false, reason: 'unsupported' };
 
     // A window hidden to the tray has no taskbar button to flash.
     if (!window.isVisible()) return { ok: false, reason: 'window-hidden' };

@@ -76,6 +76,35 @@ function createHarness(t, { app, env = {}, execPath, platform = 'win32' } = {}) 
 }
 
 describe('desktop autostart controller', () => {
+  it('updates, moves, and removes the AppImage login entry', () => {
+    const files = new Map();
+    const env = { APPIMAGE: '/home/alex/Voice Room.AppImage', XDG_CONFIG_HOME: '/xdg' };
+    const entry = '/xdg/autostart/ru.dazinho.voiceroom.dev.desktop';
+    const app = { isPackaged: true, getPath: () => '/home/alex' };
+    const fakeFs = {
+      readFileSync(file) {
+        if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return files.get(file);
+      },
+      mkdirSync() {},
+      writeFileSync: (file, value) => files.set(file, value),
+      renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
+      rmSync: (file) => files.delete(file)
+    };
+    const controller = createAutostartController({
+      app, desktopId: 'ru.dazinho.voiceroom.dev', env, fs: fakeFs, path: path.posix, platform: 'linux'
+    });
+    assert.equal(controller.getSettings().openAtLogin, false);
+    assert.deepEqual(controller.setSettings({ openAtLogin: true, startMinimized: true }),
+      { openAtLogin: true, startMinimized: true, supported: true });
+    assert.match(files.get(entry), /^Exec="\/home\/alex\/Voice Room\.AppImage" --hidden$/m);
+    env.APPIMAGE = '/new/VoiceRoom.AppImage';
+    controller.refreshLinuxLoginItem();
+    assert.match(files.get(entry), /^Exec="\/new\/VoiceRoom\.AppImage" --hidden$/m);
+    assert.equal(controller.setSettings({ openAtLogin: false }).openAtLogin, false);
+    assert.equal(files.has(entry), false);
+  });
+
   it('reports unsupported development builds without touching login items', (t) => {
     const { app, controller } = createHarness(t, {
       app: (userDataPath) => createWindowsApp(userDataPath, { isPackaged: false })

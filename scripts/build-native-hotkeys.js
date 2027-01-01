@@ -151,6 +151,33 @@ function buildMacOS(options = {}) {
   smokeHelper(output);
 }
 
+function buildLinux() {
+  if (process.platform !== 'linux') {
+    console.error('Linux native hotkeys helper must be built on Linux.');
+    process.exit(1);
+  }
+  const flags = spawnSync('pkg-config', ['--cflags', '--libs', 'gio-2.0'], {
+    cwd: rootDir,
+    encoding: 'utf8'
+  });
+  if (flags.status !== 0) {
+    console.error(flags.error?.message || flags.stderr || 'pkg-config failed.');
+    process.exit(flags.status || 1);
+  }
+  const systemFlags = flags.stdout.trim().split(/\s+/).filter(Boolean).flatMap(flag =>
+    flag.startsWith('-I') ? ['-isystem', flag.slice(2)] : [flag]);
+  const outputDir = path.join(binDir, 'linux');
+  ensureDir(outputDir);
+  const output = path.join(outputDir, 'VoiceRoomHotkeys');
+  run('g++', [
+    '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+    ...['VoiceRoomHotkeys.cpp', 'X11.cpp', 'Portal.cpp'].map((source) => path.join(nativeDir, 'linux', source)),
+    '-o', output,
+    ...systemFlags, '-ldl'
+  ]);
+  smokeHelper(output);
+}
+
 function buildWindows(options = {}) {
   const source = path.join(nativeDir, 'windows', 'VoiceRoomHotkeys.cpp');
   const outputDir = path.join(binDir, 'windows');
@@ -196,9 +223,10 @@ const requireUniversal = process.argv.includes('--require-universal');
 const targets = process.argv.slice(2).filter((target) => target !== '--require-universal');
 const requestedTargets = targets.length
   ? targets
-  : [process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : ''];
+  : [process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : process.platform === 'linux' ? 'linux' : ''];
 
 for (const target of requestedTargets) {
   if (target === 'mac' || target === '--mac') buildMacOS({ requireUniversal });
   if (target === 'win' || target === '--win') buildWindows({ required: true });
+  if (target === 'linux' || target === '--linux') buildLinux();
 }

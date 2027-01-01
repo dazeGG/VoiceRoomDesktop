@@ -12,7 +12,7 @@ test.after(() => fs.rmSync(userDataRoot, { recursive: true, force: true }));
 
 function createElectronMock() {
   const app = {
-    commandLine: { appendSwitch() {} },
+    commandLine: { appendSwitch() {}, getSwitchValue: () => '' },
     getAppPath: () => path.join(__dirname, '..'),
     getPath: () => userDataRoot,
     getVersion: () => '0.0.0-test',
@@ -22,6 +22,7 @@ function createElectronMock() {
     requestSingleInstanceLock: () => true,
     setAppUserModelId() {},
     setAsDefaultProtocolClient: () => true,
+    setDesktopName() {},
     whenReady: () => new Promise(() => {})
   };
 

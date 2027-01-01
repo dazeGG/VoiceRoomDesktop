@@ -14,12 +14,16 @@ function createWindowLifecycleController({
   Tray,
   app,
   platform = process.platform,
-  resolveTrayIconPath
+  resolveTrayIconPath,
+  checkTrayHost = async () => false,
+  trayRetryMs = 5000,
+  log = console
 }) {
   let mainWindow = null;
   let nextCloseIsExplicit = false;
   let quitRequested = false;
   let tray = null;
+  let trayCheckTimer = null;
   let updateAction = null;
   let callMenu = { inCall: false, items: [], tooltip: 'VoiceRoom' };
   let diagnosticsActions = null;
@@ -42,22 +46,53 @@ function createWindowLifecycleController({
         quitRequested = true;
         return;
       }
-      if (!shouldHideToTrayOnClose({ isExplicitQuit: quitRequested, platform })) return;
+      if (!shouldHideToTrayOnClose({ isExplicitQuit: quitRequested, platform, trayEnabled: Boolean(tray) })) return;
       event.preventDefault();
       window.hide();
+      watchHiddenWindow();
     });
 
     installExplicitQuitShortcut(window);
   }
 
-  function installTray() {
-    if (!shouldUseWindowsTray(platform) || tray) return;
+  // At login the app can start before the desktop's tray host does.
+  function installTray(retriesLeft = 12) {
+    if (tray) return;
+    if (platform === 'linux') {
+      return checkTrayHost().then((hasHost) => {
+        if (tray || quitRequested) return;
+        if (hasHost) createTray();
+        else if (retriesLeft > 0) setTimeout(() => installTray(retriesLeft - 1), trayRetryMs).unref?.();
+      }).catch((error) => {
+        tray?.destroy();
+        tray = null;
+        log.warn?.('Linux tray is unavailable:', error);
+      });
+    }
+    if (shouldUseWindowsTray(platform)) createTray();
+  }
 
+  function createTray() {
     tray = new Tray(resolveTrayIconPath({ inCall: callMenu.inCall }));
     tray.setToolTip(callMenu.tooltip);
     tray.setContextMenu(buildTrayMenu());
     tray.on('click', restoreMainWindow);
     tray.on('double-click', restoreMainWindow);
+  }
+
+  function watchHiddenWindow() {
+    if (platform !== 'linux' || trayCheckTimer || !tray || !getMainWindow() || isMainWindowVisible()) return;
+    trayCheckTimer = setTimeout(async () => {
+      const hasHost = await checkTrayHost();
+      trayCheckTimer = null;
+      if (!hasHost && tray && !quitRequested) {
+        tray.destroy();
+        tray = null;
+        restoreMainWindow();
+      }
+      watchHiddenWindow();
+    }, 5000);
+    trayCheckTimer.unref?.();
   }
 
   // Sections are joined with separators, so no combination of them can leave a
@@ -193,6 +228,7 @@ function createWindowLifecycleController({
     getMainWindow,
     hasTray,
     installTray,
+    watchHiddenWindow,
     isMainWindowVisible,
     isQuitRequested,
     refreshLocale: () => { if (tray) tray.setContextMenu(buildTrayMenu()); },

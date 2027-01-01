@@ -5,6 +5,7 @@ const { t } = require('../localization');
 
 const { net, session } = require('electron');
 const path = require('node:path');
+const { isWayland } = require('./linux-desktop');
 const { WINDOW_BACKGROUND, getMainWindowChromeOptions } = require('../shell-theme');
 const { MIN_WINDOW_SIZE } = require('../window/state');
 const {
@@ -116,7 +117,7 @@ function createAppBootstrap({
         }
 
         try {
-          const canCaptureLoopbackAudio = request.audioRequested
+          const canCaptureLoopbackAudio = process.platform !== 'linux' && request.audioRequested
             && pending.audioCapture?.mode === 'loopback';
           const response = { video: pending.source };
           if (canCaptureLoopbackAudio) response.audio = 'loopback';
@@ -192,13 +193,20 @@ function createAppBootstrap({
     if (startupTimings) {
       const contents = mainWindow.webContents;
       const markAppLoad = () => {
-        if (!isTrustedUrl(contents.getURL())) return;
-        startupTimings.mark('appDidFinishLoadMs');
-        contents.removeListener('did-finish-load', markAppLoad);
+        const url = contents.getURL();
+        const hosted = isTrustedUrl(url);
+        const recovery = process.platform === 'linux' && url.startsWith('file:')
+          && new URL(url).pathname.endsWith('/connection-lost.html');
+        if (!hosted && !recovery) return;
+        if (process.platform === 'linux') log.info('Main window finished loading:', hosted ? 'application' : 'connection-lost');
+        if (hosted) {
+          startupTimings.mark('appDidFinishLoadMs');
+          contents.removeListener('did-finish-load', markAppLoad);
+        }
       };
       contents.on('did-finish-load', markAppLoad);
     }
-    windowState.applyBounds(mainWindow, initialWindowState.bounds);
+    if (!isWayland({ commandLine: app.commandLine })) windowState.applyBounds(mainWindow, initialWindowState.bounds);
     // maximize() also shows the window, so a hidden launch defers it until the
     // user opens the window from the tray or the Dock.
     if (startHidden) {
@@ -215,7 +223,8 @@ function createAppBootstrap({
     installNativeCaptureBridge(mainWindow.webContents, { log });
     devDiagnostics.installDevDiagnosticsShortcut(mainWindow);
     windowLifecycle.attachMainWindow(mainWindow);
-    windowLifecycle.installTray();
+    if (process.platform === 'linux') windowLifecycle.watchHiddenWindow();
+    else windowLifecycle.installTray();
     onMainWindowCreated(mainWindow);
 
     const appTopbarView = createAppTopbarView({ log, platform: process.platform });

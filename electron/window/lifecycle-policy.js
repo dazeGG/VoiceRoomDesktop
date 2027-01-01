@@ -4,8 +4,8 @@ function shouldUseWindowsTray(platform = process.platform) {
   return platform === 'win32';
 }
 
-function shouldHideToTrayOnClose({ isExplicitQuit = false, platform = process.platform } = {}) {
-  return shouldUseWindowsTray(platform) && !isExplicitQuit;
+function shouldHideToTrayOnClose({ isExplicitQuit = false, platform = process.platform, trayEnabled = false } = {}) {
+  return !isExplicitQuit && (shouldUseWindowsTray(platform) || (platform === 'linux' && trayEnabled));
 }
 
 function shouldQuitWhenAllWindowsClosed({
@@ -14,7 +14,7 @@ function shouldQuitWhenAllWindowsClosed({
   trayEnabled = false
 } = {}) {
   if (platform === 'darwin') return false;
-  if (shouldUseWindowsTray(platform) && trayEnabled && !isExplicitQuit) return false;
+  if (trayEnabled && shouldHideToTrayOnClose({ isExplicitQuit, platform, trayEnabled })) return false;
   return true;
 }
 

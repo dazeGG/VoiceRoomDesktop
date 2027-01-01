@@ -58,6 +58,7 @@ function createFakeWindow() {
 
 function createControllerHarness({
   platform = 'win32',
+  checkTrayHost,
   resolveTrayIconPath = ({ inCall = false } = {}) => (inCall ? 'in-call.png' : 'icon.ico')
 } = {}) {
   const appCalls = [];
@@ -97,7 +98,9 @@ function createControllerHarness({
       quit: () => appCalls.push('quit')
     },
     platform,
-    resolveTrayIconPath
+    checkTrayHost,
+    resolveTrayIconPath,
+    trayRetryMs: 1
   });
   return { appCalls, controller, trayInstances };
 }
@@ -108,6 +111,32 @@ function describeMenu(menu) {
 }
 
 describe('window lifecycle controller', () => {
+  it('only hides a Linux window when the session has a tray host', async () => {
+    for (const host of [false, true]) {
+      const { controller, trayInstances } = createControllerHarness({ platform: 'linux', checkTrayHost: async () => host });
+      const window = createFakeWindow();
+      controller.attachMainWindow(window);
+      await controller.installTray();
+      window.emit('close', { preventDefault() {} });
+      assert.equal(window.hidden, host);
+      assert.equal(controller.shouldQuitForWindowAllClosed(), !host);
+      if (host) {
+        trayInstances[0].emit('click');
+        assert.deepEqual(window.calls, ['hide', 'show', 'focus']);
+      }
+    }
+  });
+
+  it('adds the Linux tray when its host appears after the app started', async () => {
+    let checks = 0;
+    const { controller, trayInstances } = createControllerHarness({ platform: 'linux', checkTrayHost: async () => ++checks >= 3 });
+    await controller.installTray();
+    assert.equal(controller.hasTray(), false);
+    for (let i = 0; i < 200 && !controller.hasTray(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(trayInstances.length, 1);
+    assert.equal(checks, 3);
+  });
+
   it('hides Windows titlebar close to tray', () => {
     const { controller } = createControllerHarness();
     const window = createFakeWindow();

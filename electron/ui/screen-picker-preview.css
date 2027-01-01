@@ -25,6 +25,14 @@ body {
   border-radius: var(--radius-20);
 }
 
+.screen-picker-shell--portal .screen-source-panel {
+  height: auto;
+}
+
+.screen-picker-shell--portal .screen-picker-body {
+  display: none;
+}
+
 .screen-source-heading {
   align-items: center;
   gap: var(--space-16);

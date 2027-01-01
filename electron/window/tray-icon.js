@@ -10,7 +10,12 @@ function resolveWindowsTrayIconPath({ inCall = false } = {}) {
   return inCall ? WINDOWS_TRAY_IN_CALL_ICON_PATH : WINDOWS_TRAY_ICON_PATH;
 }
 
+function resolveLinuxTrayIconPath({ inCall = false } = {}) {
+  return inCall ? WINDOWS_TRAY_IN_CALL_ICON_PATH : path.join(ASSETS_DIR, 'logo', 'icon.png');
+}
+
 module.exports = {
+  resolveLinuxTrayIconPath,
   WINDOWS_TRAY_IN_CALL_ICON_PATH,
   WINDOWS_TRAY_ICON_PATH,
   resolveWindowsTrayIconPath

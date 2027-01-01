@@ -80,6 +80,27 @@ const NOTES = { id: 'window:77:0', name: 'Notes', thumbnail: null };
 const choice = (sourceId, extra = {}) => ({ fpsId: '30', qualityId: 'balanced', sourceId, streamAudioEnabled: true, ...extra });
 
 describe('screen picker session IPC', () => {
+  it('uses one portal selection for both source types and never enumerates again', async () => {
+    const { handlers, openPicker, state, stateModule } = setup({ listed: [GAME.id] });
+    const sources = await stateModule.getDesktopCaptureSources({ portal: true });
+    const { event, pending } = await openPicker(sources, { portal: true });
+    const refreshed = await handlers.get('screen-picker:refresh')(event);
+    assert.equal(refreshed.portal, true);
+    assert.deepEqual(refreshed.sources.map(({ id }) => id), [GAME.id]);
+    assert.deepEqual(await handlers.get('screen-picker:select')(event, choice(GAME.id)), { ok: true });
+    assert.equal((await pending).sourceId, GAME.id);
+    assert.deepEqual(state.getSourcesCalls, [{
+      fetchWindowIcons: false, thumbnailSize: { height: 0, width: 0 }, types: ['screen', 'window']
+    }]);
+  });
+
+  it('treats a dismissed Electron portal as an empty selection', async () => {
+    const { state, stateModule } = setup();
+    state.getSourcesError = 'Failed to get sources.';
+    assert.deepEqual(await stateModule.getDesktopCaptureSources({ portal: true }), []);
+    assert.equal(state.getSourcesCalls.length, 1);
+  });
+
   it('opens the page with the locale and theme query', async () => {
     const { openPicker } = setup();
     const { picker } = await openPicker([SCREEN]);

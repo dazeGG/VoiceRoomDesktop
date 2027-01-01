@@ -12,6 +12,7 @@ const host = process.env.VOICE_ROOM_UPDATES_HOST || 'daze@193.233.91.146';
 const place = 'VoiceRoom/static/dl';
 const releases = 'https://github.com/dazeGG/VoiceRoomDesktop/releases/download';
 const KEEP = 3;
+const UPDATE_FEEDS = { windows: 'latest.yml', linux: 'latest-linux.yml' };
 
 // `latest` is an address that never changes: the site uses it when it does not know the version.
 // The zips of macOS are left out: only its own updates need them, and those are off until the
@@ -19,7 +20,8 @@ const KEEP = 3;
 const BUILDS = {
   'win-x64': { folder: 'windows', suffix: 'win-x64-setup.exe', latest: 'VoiceRoom-setup.exe', metadata: 'latest.yml' },
   'mac-arm64': { folder: 'mac', suffix: 'mac-arm64.dmg', latest: 'VoiceRoom-arm64.dmg', metadata: 'latest-mac.yml' },
-  'mac-x64': { folder: 'mac', suffix: 'mac-x64.dmg', latest: 'VoiceRoom-x64.dmg', metadata: 'latest-mac.yml' }
+  'mac-x64': { folder: 'mac', suffix: 'mac-x64.dmg', latest: 'VoiceRoom-x64.dmg', metadata: 'latest-mac.yml' },
+  'linux-x64': { folder: 'linux', suffix: 'linux-x64.AppImage', latest: 'VoiceRoom.AppImage', metadata: 'latest-linux.yml' }
 };
 
 function numbers(version) {
@@ -36,7 +38,7 @@ function compare(a, b) {
 
 /** One file of the metadata electron-builder writes. */
 function fileOf(yml, name) {
-  const entry = yml.split(/^ {2}- /m).find((part) => part.startsWith(`url: ${name}\n`)) || '';
+  const entry = (yml || '').split(/^ {2}- /m).find((part) => part.startsWith(`url: ${name}\n`)) || '';
   const sha512 = /^ {4}sha512: ([A-Za-z0-9+/]{86}==)$/m.exec(entry)?.[1];
   const size = Number(/^ {4}size: (\d+)$/m.exec(entry)?.[1]);
   if (!sha512 || !size) throw new Error(`${name} is not in the metadata of the release`);
@@ -68,8 +70,8 @@ const write = (file, text) =>
   `echo ${Buffer.from(text).toString('base64')} | base64 -d > ${file}.new; chmod 644 ${file}.new; mv ${file}.new ${file}`;
 
 /** The commands for the server, all files first. */
-function commands({ files, downloads }, latestYml) {
-  const lines = ['set -euo pipefail', `cd ${place}`, 'mkdir -p windows mac'];
+function commands({ files, downloads }, metadata) {
+  const lines = ['set -euo pipefail', `cd ${place}`, 'mkdir -p windows mac linux'];
   for (const { folder, name, from, sha512 } of files) {
     const [file, part] = [`${folder}/${name}`, `${folder}/.${name}`];
     lines.push(
@@ -82,9 +84,12 @@ function commands({ files, downloads }, latestYml) {
     );
   }
   for (const { folder, name, latest } of files) {
-    lines.push(`ln -s ${name} ${folder}/.${latest}`, `mv -T ${folder}/.${latest} ${folder}/${latest}`);
+    lines.push(`ln -sfn ${name} ${folder}/.${latest}`, `mv -T ${folder}/.${latest} ${folder}/${latest}`);
   }
-  lines.push(write('windows/latest.yml', latestYml), write('downloads.json', downloads));
+  for (const [folder, feed] of Object.entries(UPDATE_FEEDS)) {
+    lines.push(write(`${folder}/${feed}`, metadata[feed]));
+  }
+  lines.push(write('downloads.json', downloads));
   // Only installers of this program: the folder of Windows also serves VoiceRoom R.
   for (const { folder, suffix } of files) {
     const own = `^VoiceRoom-[0-9.]+-${suffix.replaceAll('.', '[.]')}$`;
@@ -106,7 +111,8 @@ async function publish(tag) {
   const from = `${releases}/v${version}`;
   const metadata = {
     'latest.yml': await read(`${from}/latest.yml`),
-    'latest-mac.yml': await read(`${from}/latest-mac.yml`)
+    'latest-mac.yml': await read(`${from}/latest-mac.yml`),
+    'latest-linux.yml': await read(`${from}/latest-linux.yml`)
   };
   const planned = plan(version, metadata);
 
@@ -117,7 +123,7 @@ async function publish(tag) {
 
   console.log(`${host} takes ${version} from GitHub`);
   const done = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', host, 'bash -s'], {
-    input: commands(planned, metadata['latest.yml']),
+    input: commands(planned, metadata),
     stdio: ['pipe', 'inherit', 'inherit'],
     windowsHide: true
   });
@@ -133,7 +139,9 @@ async function publish(tag) {
       }
     }
   }
-  if ((await read(`${site}/windows/latest.yml`)) !== metadata['latest.yml']) throw new Error('latest.yml is not served');
+  for (const [folder, feed] of Object.entries(UPDATE_FEEDS)) {
+    if ((await read(`${site}/${folder}/${feed}`)) !== metadata[feed]) throw new Error(`${feed} is not served`);
+  }
   if ((await read(`${site}/downloads.json`)) !== planned.downloads) throw new Error('downloads.json is not served');
   console.log(`${site} serves ${version}`);
 }

@@ -303,9 +303,13 @@ The shell keeps the window visible or hidden in the tray across the restart and 
 |----------|--------|-------|
 | macOS 13+ (Apple Silicon / Intel) | Supported | Native safe-system audio via ScreenCaptureKit. Unsigned builds show no native notifications (see [docs/code-signing.md](docs/code-signing.md)) |
 | Windows 10+ (x64) | Supported | Native safe-system audio via WASAPI process loopback |
-| Linux | Not supported | No builds or native audio helpers for Linux |
+| Linux (x64) | AppImage | Built on Ubuntu 22.04 for Ubuntu 22.04/24.04, Fedora and Arch |
 
-CI produces macOS and Windows release artifacts only. Use the browser on unsupported platforms.
+### Run on Linux
+
+Download the x64 AppImage, make it executable with `chmod +x VoiceRoom-*-linux-x64.AppImage`, then launch it. The first launch adds a desktop launcher and a handler for VoiceRoom links. Stable builds can update a writable AppImage in place. If mounting fails, launch with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+On Wayland, choose what to share in the system dialog, then choose the stream options in VoiceRoom. The in-game overlay requires X11. Stream audio requires the safe system audio helper. The tray and start-hidden behavior require a StatusNotifier host, such as KDE Plasma or GNOME with an AppIndicator extension. On stock GNOME, closing the window quits VoiceRoom.
 
 ## Microphone and speaker devices
 

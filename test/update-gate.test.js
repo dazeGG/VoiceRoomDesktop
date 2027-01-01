@@ -8,6 +8,21 @@ const {
 } = require('../electron/policies/update-gate-policy');
 
 describe('shouldRunUpdateGateState', () => {
+  it('requires Linux AppImage and parent directory write access', () => {
+    const path = require('node:path');
+    const appImage = path.resolve('dist', 'VoiceRoom.AppImage');
+    const checked = [];
+    const options = { isPackaged: true, platform: 'linux', appImage, canWrite: (file) => checked.push(file) };
+    assert.equal(shouldRunUpdateGateState({ ...options, appImage: '' }), false);
+    assert.equal(shouldRunUpdateGateState(options), true);
+    assert.deepEqual(checked, [appImage, path.dirname(appImage)]);
+    for (const denied of checked) {
+      assert.equal(shouldRunUpdateGateState({ ...options, canWrite: (file) => {
+        if (file === denied) throw new Error('permission denied');
+      } }), false);
+    }
+  });
+
   it('skips the gate in preview mode', () => {
     assert.equal(shouldRunUpdateGateState({ isPackaged: true, previewEnabled: true }), false);
   });

@@ -47,7 +47,7 @@ function openMainWindow(t) {
     installNativeCaptureBridge() {},
     loadMainApplication() {},
     devDiagnostics: { installDevDiagnosticsShortcut() {} },
-    windowLifecycle: { attachMainWindow() {}, installTray() {} },
+    windowLifecycle: { attachMainWindow() {}, installTray() {}, watchHiddenWindow() {} },
     windowState: {
       resolveInitialState: () => ({ bounds: { width: 1, height: 1 } }),
       applyBounds() {},

@@ -77,13 +77,13 @@ function createCallSurfaces({
 
   function apply(state) {
     currentState = state;
-    if (platform === 'win32') {
+    if (platform === 'win32' || platform === 'linux') {
       windowLifecycle.setCallMenu({
         inCall: state.active,
         items: buildCallMenuItems(state, dispatch),
         tooltip: describeCallTooltip(state)
       });
-      applyThumbar(windowLifecycle.getMainWindow());
+      if (platform === 'win32') applyThumbar(windowLifecycle.getMainWindow());
       return;
     }
     if (platform === 'darwin' && app.dock) {

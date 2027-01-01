@@ -19,6 +19,7 @@ const TITLEBAR_OVERLAY = {
 };
 
 function getMainWindowChromeOptions(platform = process.platform) {
+  if (platform === 'linux') return { titleBarStyle: 'default' };
   const options = {
     titleBarStyle: 'hidden'
   };

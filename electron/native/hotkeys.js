@@ -3,10 +3,12 @@
 const { spawn: nodeSpawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readBuildProfile } = require('../policies/update-gate-policy');
 
 const HOTKEY_ACTIONS = Object.freeze(['mic-mute', 'output-mute', 'push-to-talk']);
 const HOTKEY_PHASES = new Set(['pressed', 'released']);
 const STARTUP_TIMEOUT_MS = 3000;
+const PORTAL_STARTUP_TIMEOUT_MS = 120_000;
 const SHUTDOWN_GRACE_MS = 300;
 const SHUTDOWN_FORCE_MS = 700;
 const SHUTDOWN_CONFIRM_MS = 300;
@@ -27,7 +29,7 @@ function canExecute(candidate, platform = process.platform) {
 function findNativeHotkeyHelper(options = {}) {
   const platform = options.platform || process.platform;
   const executable = platform === 'win32' ? 'VoiceRoomHotkeys.exe' : 'VoiceRoomHotkeys';
-  const platformDir = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : '';
+  const platformDir = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : platform === 'linux' ? 'linux' : '';
   if (!platformDir) return { candidates: [], path: '', reason: 'platform-unsupported' };
 
   const appPath = options.appPath || '';
@@ -104,7 +106,11 @@ function createNativeHotkeyBackend(options = {}) {
   const platform = options.platform || process.platform;
   const resourcesPath = options.resourcesPath ?? process.resourcesPath ?? '';
   const spawn = options.spawn || nodeSpawn;
-  const startupTimeoutMs = options.startupTimeoutMs || STARTUP_TIMEOUT_MS;
+  const env = options.env || process.env;
+  const wayland = platform === 'linux' && (
+    env.XDG_SESSION_TYPE === 'wayland' || (env.XDG_SESSION_TYPE !== 'x11' && Boolean(env.WAYLAND_DISPLAY))
+  );
+  const startupTimeoutMs = options.startupTimeoutMs || (wayland ? PORTAL_STARTUP_TIMEOUT_MS : STARTUP_TIMEOUT_MS);
   const shutdownGraceMs = options.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
   const shutdownForceMs = options.shutdownForceMs ?? SHUTDOWN_FORCE_MS;
   const shutdownConfirmMs = options.shutdownConfirmMs ?? SHUTDOWN_CONFIRM_MS;
@@ -115,6 +121,7 @@ function createNativeHotkeyBackend(options = {}) {
   let pendingShutdown = Promise.resolve(true);
   const pendingShutdownSessions = new Set();
   let suspended = false;
+  const portalPreferences = new Map();
 
   function lookupHelper() {
     if (options.helperPath) {
@@ -309,6 +316,17 @@ function createNativeHotkeyBackend(options = {}) {
     }
 
     const args = requestedEntries.flatMap(({ argument }) => ['--binding', argument]);
+    if (platform === 'linux') {
+      const appPath = options.appPath || app?.getAppPath?.() || '';
+      const appId = readBuildProfile(appPath)?.channel === 'dev'
+        ? 'ru.dazinho.voiceroom.dev'
+        : 'ru.dazinho.voiceroom';
+      args.push('--app-id', appId);
+      if (wayland && requestedEntries.some(({ action, argument }) =>
+        portalPreferences.has(action) && portalPreferences.get(action) !== argument)) {
+        args.push('--rebind', 'true');
+      }
+    }
     let child;
     try {
       child = spawn(helper.path, args, {
@@ -365,6 +383,11 @@ function createNativeHotkeyBackend(options = {}) {
         clearTimeout(active.startupTimer);
         const normalized = normalizeReadyMessage(message, requestedActions);
         active.registered = new Set(normalized.registered);
+        if (wayland) {
+          for (const { action, argument } of requestedEntries) {
+            if (active.registered.has(action)) portalPreferences.set(action, argument);
+          }
+        }
         const resolve = active.resolveReady;
         active.resolveReady = null;
         resolve?.({ available: true, reason: '', ...normalized });
@@ -425,7 +448,7 @@ function createNativeHotkeyBackend(options = {}) {
       }
     });
 
-    child.on('exit', (code, signal) => {
+    child.on(platform === 'linux' ? 'close' : 'exit', (code, signal) => {
       active.exited = true;
       pendingShutdownSessions.delete(active);
       const stillActive = Boolean(session && session.id === id);

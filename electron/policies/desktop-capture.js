@@ -30,7 +30,7 @@ function getSourceType(sourceId) {
   return String(sourceId || '').startsWith('screen:') ? 'screen' : 'window';
 }
 
-function normalizeDesktopAudioCapture(source, audioOptions, nativeCapabilities) {
+function normalizeDesktopAudioCapture(source, audioOptions, nativeCapabilities, platform) {
   const options = typeof audioOptions === 'object' && audioOptions !== null
     ? audioOptions
     : { mode: audioOptions };
@@ -48,6 +48,10 @@ function normalizeDesktopAudioCapture(source, audioOptions, nativeCapabilities) 
 
   const requestedMode = DESKTOP_AUDIO_MODES.has(options.mode) ? options.mode : 'safe-system';
   const safeModeRequested = requestedMode === 'safe-system' || requestedMode === 'application';
+  if (platform === 'linux') {
+    const mode = nativeCapabilities.modes.safeSystem ? 'safe-system' : 'none';
+    return { mode, requestedMode, sourceType, warning: mode === 'none' ? 'safe-loopback-unavailable' : '' };
+  }
   if (safeModeRequested && nativeCapabilities.modes[modeToCapabilityKey(requestedMode)]) {
     return {
       mode: requestedMode,

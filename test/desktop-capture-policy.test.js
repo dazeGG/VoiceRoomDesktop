@@ -1,6 +1,15 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+
+require('node:test').it('Linux never substitutes Chromium loopback for safe system audio', () => {
+  const { normalizeDesktopAudioCapture } = require('../electron/policies/desktop-capture');
+  const source = { id: 'window:1:0' };
+  for (const mode of ['loopback', 'safe-system', 'application']) {
+    assert.equal(normalizeDesktopAudioCapture(source, mode, { modes: { safeSystem: false } }, 'linux').mode, 'none');
+    assert.equal(normalizeDesktopAudioCapture(source, mode, { modes: { safeSystem: true } }, 'linux').mode, 'safe-system');
+  }
+});
 const { describe, it } = require('node:test');
 const {
   createScreenProfileId,

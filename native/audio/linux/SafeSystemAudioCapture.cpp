@@ -220,6 +220,8 @@ struct Capture {
     for (const auto& entry : graph) {
       const auto& link = entry.second;
       if (number(prop(link, "link.input.node")) != static_cast<int>(id)) continue;
+      const auto output = ports.find(number(prop(link, "link.output.port")));
+      if (output != ports.end() && is(output->second, "port.monitor", "true")) return true;
       const int source = number(prop(link, "link.output.node"));
       const auto found = source < 0 ? objects.end() : objects.find(static_cast<uint32_t>(source));
       if (found == objects.end() || !found->second.seen) return true;
@@ -299,7 +301,7 @@ struct Capture {
 
 void onClient(void* data, const pw_client_info* info) {
   auto& object = *static_cast<Object*>(data);
-  if (!info->props) return;
+  if (!info->props || !(info->change_mask & PW_CLIENT_CHANGE_MASK_PROPS)) return;
   auto props = copyProps(info->props);
   if (object.seen && props == object.info) return;
   object.info = std::move(props);
@@ -309,7 +311,10 @@ void onClient(void* data, const pw_client_info* info) {
 
 void onNode(void* data, const pw_node_info* info) {
   auto& object = *static_cast<Object*>(data);
-  auto props = info->props ? copyProps(info->props) : object.info;
+  // The protocol marshals an empty dictionary for a state-only event.
+  // Keep the identity and media class learned from the last props event.
+  const bool propsChanged = (info->change_mask & PW_NODE_CHANGE_MASK_PROPS) && info->props;
+  auto props = propsChanged ? copyProps(info->props) : object.info;
   const bool input = info->n_input_ports != 0;
   if (object.seen && props == object.info && object.input == input) return;
   object.info = std::move(props);

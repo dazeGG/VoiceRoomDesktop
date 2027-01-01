@@ -366,7 +366,7 @@ function createDesktopHotkeyController({ globalShortcut, isTrustedFrame, nativeH
         const nativeRegistered = new Set(nativeResult.registered);
         for (const action of nativeRegistered) nativeRegistrations.add(action);
         result.registered.push(...nativeRegistered);
-        if (exclusiveNative) {
+        if (exclusiveNative && nativeRegistered.size > 0) {
           result.backend = 'native';
           result.failed.push(...nativeResult.failed);
           if (currentBindings['push-to-talk'] && !nativeRegistered.has('push-to-talk')) {

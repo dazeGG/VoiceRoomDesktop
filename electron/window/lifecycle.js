@@ -16,6 +16,7 @@ function createWindowLifecycleController({
   platform = process.platform,
   resolveTrayIconPath,
   checkTrayHost = async () => false,
+  trayRetryMs = 5000,
   log = console
 }) {
   let mainWindow = null;
@@ -54,11 +55,14 @@ function createWindowLifecycleController({
     installExplicitQuitShortcut(window);
   }
 
-  function installTray() {
+  // At login the app can start before the desktop's tray host does.
+  function installTray(retriesLeft = 12) {
     if (tray) return;
     if (platform === 'linux') {
       return checkTrayHost().then((hasHost) => {
-        if (hasHost && !tray && !quitRequested) createTray();
+        if (tray || quitRequested) return;
+        if (hasHost) createTray();
+        else if (retriesLeft > 0) setTimeout(() => installTray(retriesLeft - 1), trayRetryMs).unref?.();
       }).catch((error) => {
         tray?.destroy();
         tray = null;

@@ -147,6 +147,22 @@ test('Linux keeps native registration and Electron fallback mutually exclusive',
   controller.dispose();
 });
 
+test('Linux uses the Electron fallback for mute when the native helper registers nothing', async () => {
+  const failed = ['mic-mute', 'push-to-talk'].map((action) => ({ action, reason: 'portal-unavailable' }));
+  const { controller, globalShortcut } = createController({
+    nativeHotkeys: createNativeHotkeysMock({ registered: [], failed }),
+    exclusiveNative: true
+  });
+  const result = await controller.configure({ sender: createSender(), senderFrame: {} }, {
+    active: true,
+    bindings: { 'mic-mute': { ...binding('KeyM'), ctrlKey: true }, 'push-to-talk': binding('KeyP') }
+  });
+  assert.equal(result.backend, 'electron-fallback');
+  assert.equal(globalShortcut.callbacks.size, 1);
+  assert.ok(result.unsupported.includes('push-to-talk'));
+  controller.dispose();
+});
+
 test('DOM physical key codes become supported Electron fallback accelerators', () => {
   assert.equal(domCodeToAcceleratorKey('KeyM'), 'M');
   assert.equal(domCodeToAcceleratorKey('Digit7'), '7');

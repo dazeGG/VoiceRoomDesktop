@@ -190,6 +190,8 @@ jobs:
     needs: validate
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      VOICE_ROOM_URL: ${{ vars.VOICE_ROOM_URL || 'https://voiceroom.ru' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -1,8 +1,9 @@
 
 #include <pipewire/pipewire.h>
-#include <spa/param/audio/format-utils.h>
+#include <spa/node/io.h>
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -14,7 +15,9 @@
 #include <fstream>
 #include <iterator>
 #include <utility>
+#include <vector>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -28,6 +31,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t FrameBytes = 2 * sizeof(float);
 constexpr size_t SilenceFrames = 480;
+constexpr size_t MaxQuantumFrames = 65536;
 
 void event(const char* type, const char* message) {
   std::fprintf(stderr, "{\"event\":\"%s\",\"message\":\"%s\"}\n", type, message);
@@ -117,12 +121,14 @@ struct Capture {
   int sync = 0;
   int status = 0;
   bool ready = false;
-  bool settled = false;
-  bool haveFormat = false;
+  std::atomic<bool> settled{false};
+  uint32_t rate = 0;
+  uint64_t phase = 0;
+  std::array<float, 2> previous{};
   bool warned = false;
   pw_main_loop* main = nullptr;
   pw_core* core = nullptr;
-  pw_stream* stream = nullptr;
+  pw_filter* stream = nullptr;
   pw_registry* registry = nullptr;
   spa_hook coreListener{};
   spa_hook streamListener{};
@@ -130,8 +136,17 @@ struct Capture {
   std::map<uint32_t, Object> objects;
   std::map<uint32_t, Props> ports;
   std::map<uint32_t, Props> graph;
-  using Edge = std::pair<uint32_t, uint32_t>;
-  std::map<Edge, pw_proxy*> links;
+  struct Input {
+    std::string name;
+    void* port;
+    unsigned channels;
+    pw_proxy* link = nullptr;
+  };
+  std::mutex sampleMutex;
+  bool outputFailed = false;
+  std::map<uint32_t, Input> inputs;
+  uint64_t inputSerial = 0;
+  std::vector<std::array<float, 2>> mixed;
   Clock::time_point lastAudio = Clock::now();
   Clock::time_point lastAncestry = Clock::now();
   std::array<unsigned char, FrameBytes> tail{};
@@ -156,7 +171,7 @@ struct Capture {
   ssize_t writeBytes(const void* data, size_t size) {
     ssize_t n;
     do { n = write(STDOUT_FILENO, data, size); } while (n < 0 && errno == EINTR);
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) stop();
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) outputFailed = true;
     return n;
   }
 
@@ -216,6 +231,8 @@ struct Capture {
     for (const auto& entry : graph) {
       const auto& link = entry.second;
       if (number(prop(link, "link.input.node")) != static_cast<int>(id)) continue;
+      const auto output = ports.find(number(prop(link, "link.output.port")));
+      if (output != ports.end() && is(output->second, "port.monitor", "true")) return true;
       const int source = number(prop(link, "link.output.node"));
       const auto found = source < 0 ? objects.end() : objects.find(static_cast<uint32_t>(source));
       if (found == objects.end() || !found->second.seen) return true;
@@ -226,7 +243,7 @@ struct Capture {
   }
 
   void reconcile(bool allowNew = true) {
-    const uint32_t capture = pw_stream_get_node_id(stream);
+    const uint32_t capture = pw_filter_get_node_id(stream);
     if (capture == SPA_ID_INVALID) return;
     std::set<int> unsafe;
     std::map<uint32_t, int> playback;
@@ -243,59 +260,70 @@ struct Capture {
     for (const auto& [id, pid] : playback) {
       permitted.emplace(id, !unsafe.count(pid) && outsideTree(pid, excluded));
     }
-    std::map<std::string, uint32_t> inputs;
+    std::map<uint32_t, unsigned> desired;
+    std::map<std::string, uint32_t> capturePorts;
     for (const auto& [id, port] : ports) {
-      if (number(prop(port, "node.id")) == static_cast<int>(capture) && is(port, "port.direction", "in")) {
-        inputs.emplace(prop(port, "audio.channel"), id);
+      const auto nodeId = number(prop(port, "node.id"));
+      if (nodeId == static_cast<int>(capture) && is(port, "port.direction", "in")) {
+        capturePorts.emplace(prop(port, "port.name"), id);
+        continue;
       }
-    }
-
-    std::set<Edge> desired;
-    for (const auto& [id, port] : ports) {
-      const auto node = permitted.find(number(prop(port, "node.id")));
+      const auto node = permitted.find(nodeId);
       if (node == permitted.end() || !node->second || !is(port, "port.direction", "out")
           || is(port, "port.monitor", "true") || is(port, "port.control", "true")) continue;
       const std::string channel = prop(port, "audio.channel");
-      const auto left = inputs.find("FL");
-      const auto right = inputs.find("FR");
-      if (left == inputs.end() || right == inputs.end()) continue;
-      // Preserve front stereo, fold side/rear channels toward their side,
-      // and duplicate mono/center. Omit LFE and unlabelled auxiliary ports.
+      unsigned channels = 0;
+      // Preserve stereo, fold side/rear toward their side, and duplicate
+      // mono/center. Omit LFE and unlabelled auxiliary ports.
       if (channel == "FL" || channel == "SL" || channel == "RL" || channel == "FLC"
-          || channel == "MONO" || channel == "FC" || channel == "RC") desired.emplace(id, left->second);
+          || channel == "MONO" || channel == "FC" || channel == "RC") channels |= 1;
       if (channel == "FR" || channel == "SR" || channel == "RR" || channel == "FRC"
-          || channel == "MONO" || channel == "FC" || channel == "RC") desired.emplace(id, right->second);
+          || channel == "MONO" || channel == "FC" || channel == "RC") channels |= 2;
+      if (channels) desired.emplace(id, channels);
     }
 
-    for (auto it = links.begin(); it != links.end();) {
+    const std::lock_guard lock(sampleMutex);
+    for (auto it = inputs.begin(); it != inputs.end();) {
       if (desired.count(it->first)) {
         ++it;
       } else {
-        pw_proxy_destroy(it->second);
-        it = links.erase(it);
+        if (it->second.link) pw_proxy_destroy(it->second.link);
+        pw_filter_remove_port(it->second.port);
+        it = inputs.erase(it);
       }
     }
     if (!allowNew) return;
-    for (const auto& edge : desired) {
-      if (links.count(edge)) continue;
-      const auto output = std::to_string(edge.first);
-      const auto input = std::to_string(edge.second);
+    for (const auto& [source, channels] : desired) {
+      auto input = inputs.find(source);
+      if (input == inputs.end()) {
+        auto name = "capture_" + std::to_string(++inputSerial);
+        auto* port = pw_filter_add_port(stream, PW_DIRECTION_INPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
+          pw_properties_new("format.dsp", "32 bit float mono audio", "port.name", name.c_str(), nullptr),
+          nullptr, 0);
+        if (port) inputs.emplace(source, Input{std::move(name), port, channels});
+        continue;
+      }
+      input->second.channels = channels;
+      if (input->second.link) continue;
+      const auto target = capturePorts.find(input->second.name);
+      if (target == capturePorts.end()) continue;
+      const auto output = std::to_string(source);
+      const auto port = std::to_string(target->second);
       pw_properties* props = pw_properties_new(
-        "link.output.node", prop(ports.at(edge.first), "node.id"), "link.output.port", output.c_str(),
-        "link.input.node", prop(ports.at(edge.second), "node.id"), "link.input.port", input.c_str(),
+        "link.output.node", prop(ports.at(source), "node.id"), "link.output.port", output.c_str(),
+        "link.input.node", prop(ports.at(target->second), "node.id"), "link.input.port", port.c_str(),
         "link.passive", "true", nullptr);
       if (!props) continue;
-      auto* link = static_cast<pw_proxy*>(pw_core_create_object(core, "link-factory",
+      input->second.link = static_cast<pw_proxy*>(pw_core_create_object(core, "link-factory",
         PW_TYPE_INTERFACE_Link, PW_VERSION_LINK, &props->dict, 0));
       pw_properties_free(props);
-      if (link) links.emplace(edge, link);
     }
   }
 };
 
 void onClient(void* data, const pw_client_info* info) {
   auto& object = *static_cast<Object*>(data);
-  if (!info->props) return;
+  if (!info->props || !(info->change_mask & PW_CLIENT_CHANGE_MASK_PROPS)) return;
   auto props = copyProps(info->props);
   if (object.seen && props == object.info) return;
   object.info = std::move(props);
@@ -305,7 +333,10 @@ void onClient(void* data, const pw_client_info* info) {
 
 void onNode(void* data, const pw_node_info* info) {
   auto& object = *static_cast<Object*>(data);
-  auto props = info->props ? copyProps(info->props) : object.info;
+  // The protocol marshals an empty dictionary for a state-only event.
+  // Keep the identity and media class learned from the last props event.
+  const bool propsChanged = (info->change_mask & PW_NODE_CHANGE_MASK_PROPS) && info->props;
+  auto props = propsChanged ? copyProps(info->props) : object.info;
   const bool input = info->n_input_ports != 0;
   if (object.seen && props == object.info && object.input == input) return;
   object.info = std::move(props);
@@ -392,37 +423,82 @@ void onError(void* data, uint32_t id, int, int result, const char*) {
   }
 }
 
-void onState(void* data, pw_stream_state, pw_stream_state state, const char*) {
+void onState(void* data, pw_filter_state, pw_filter_state state, const char*) {
   auto& capture = *static_cast<Capture*>(data);
-  if (state == PW_STREAM_STATE_ERROR) capture.fail("PipeWire could not start the capture stream.");
-  if (state == PW_STREAM_STATE_PAUSED) capture.settle();
+  if (state == PW_FILTER_STATE_ERROR) capture.fail("PipeWire could not start the capture filter.");
+  if (state == PW_FILTER_STATE_PAUSED) capture.settle();
 }
 
-void onFormat(void* data, uint32_t id, const spa_pod* param) {
-  if (id != SPA_PARAM_Format) return;
+void onProcess(void* data, spa_io_position* position) {
   auto& capture = *static_cast<Capture*>(data);
-  spa_audio_info_raw audio{};
-  capture.haveFormat = param && spa_format_audio_raw_parse(param, &audio) >= 0
-    && audio.format == SPA_AUDIO_FORMAT_F32_LE && audio.rate == 48000 && audio.channels == 2;
-}
-
-void onProcess(void* data) {
-  auto& capture = *static_cast<Capture*>(data);
-  pw_buffer* buffer = pw_stream_dequeue_buffer(capture.stream);
-  if (!buffer) return;
-  if (capture.settled && capture.haveFormat && !capture.links.empty() && buffer->buffer->n_datas == 1) {
-    const auto& audio = buffer->buffer->datas[0];
-    if (audio.data && audio.chunk && !(audio.chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED))
-        && audio.chunk->offset <= audio.maxsize) {
-      const auto bytes = std::min(audio.chunk->size, audio.maxsize - audio.chunk->offset);
-      if (bytes >= FrameBytes) {
-        capture.writeFrames(static_cast<const unsigned char*>(audio.data) + audio.chunk->offset,
-                            bytes - bytes % FrameBytes);
-        capture.lastAudio = Clock::now();
+  if (!position || position->clock.rate.num != 1 || !position->clock.rate.denom
+      || position->clock.duration > MaxQuantumFrames) return;
+  // PipeWire 0.3.48 does not reliably deliver fresh DSP buffers through
+  // the deferred main-loop callback. Process in the graph callback and
+  // skip a quantum rather than blocking on a topology change.
+  const std::unique_lock lock(capture.sampleMutex, std::try_to_lock);
+  if (!lock.owns_lock()) return;
+  const auto frames = static_cast<uint32_t>(position->clock.duration);
+  // Each playback port has its own tap. Mix explicitly instead of relying
+  // on multiple links feeding a single application DSP input in PipeWire.
+  const bool captureAudio = capture.settled && frames != 0;
+  if (captureAudio) capture.mixed.assign(frames, {});
+  bool haveSamples = false;
+  for (const auto& entry : capture.inputs) {
+    const auto& input = entry.second;
+    auto* buffer = pw_filter_dequeue_buffer(input.port);
+    if (!buffer) continue;
+    if (captureAudio && input.link && buffer->buffer->n_datas == 1) {
+      const auto& audio = buffer->buffer->datas[0];
+      if (audio.data && audio.chunk && !(audio.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)
+          && audio.chunk->offset <= audio.maxsize && audio.chunk->offset % sizeof(float) == 0) {
+        const auto size = std::min(audio.chunk->size, audio.maxsize - audio.chunk->offset);
+        const auto count = std::min<size_t>(frames, size / sizeof(float));
+        const auto* samples = static_cast<const float*>(audio.data) + audio.chunk->offset / sizeof(float);
+        haveSamples |= count > 0;
+        for (size_t i = 0; i < count; ++i) {
+          if (input.channels & 1) capture.mixed[i][0] += samples[i];
+          if (input.channels & 2) capture.mixed[i][1] += samples[i];
+        }
       }
     }
+    pw_filter_queue_buffer(input.port, buffer);
   }
-  pw_stream_queue_buffer(capture.stream, buffer);
+  if (!haveSamples) {
+    capture.rate = 0;
+    return;
+  }
+
+  // DSP buffers run at the graph rate. Keep a phase accumulator and one
+  // frame across callbacks to deliver continuous PCM at 48 kHz without
+  // changing the rate of the user's playback graph.
+  const auto rate = position->clock.rate.denom;
+  if (rate != capture.rate) {
+    capture.rate = rate;
+    capture.phase = 0;
+    capture.previous = capture.mixed.front();
+  }
+  std::array<float, 1024> interleaved;
+  size_t used = 0;
+  for (uint32_t i = 0; i < frames; ++i) {
+    const auto& current = capture.mixed[i];
+    capture.phase += 48000;
+    while (capture.phase >= rate) {
+      capture.phase -= rate;
+      const float fraction = 1.0f - static_cast<float>(capture.phase) / 48000.0f;
+      for (size_t channel = 0; channel < current.size(); ++channel) {
+        interleaved[used++] = capture.previous[channel]
+          + (current[channel] - capture.previous[channel]) * fraction;
+      }
+      if (used == interleaved.size()) {
+        capture.writeFrames(interleaved.data(), used * sizeof(float));
+        used = 0;
+      }
+    }
+    capture.previous = current;
+  }
+  if (used) capture.writeFrames(interleaved.data(), used * sizeof(float));
+  capture.lastAudio = Clock::now();
 }
 
 void onTimer(void* data, uint64_t) {
@@ -438,7 +514,12 @@ void onTimer(void* data, uint64_t) {
     capture.lastAncestry = now;
     capture.reconcile(capture.settled);
   }
-  if (!capture.settled || capture.links.empty() || now - capture.lastAudio >= std::chrono::milliseconds(100)) {
+  const std::lock_guard lock(capture.sampleMutex);
+  if (capture.outputFailed) {
+    capture.stop();
+    return;
+  }
+  if (!capture.settled || capture.inputs.empty() || now - capture.lastAudio >= std::chrono::milliseconds(100)) {
     const std::array<float, SilenceFrames * 2> silence{};
     capture.writeFrames(silence.data(), sizeof(silence));
   }
@@ -461,11 +542,10 @@ int run(Capture& capture) {
     return events;
   }();
   const pw_registry_events registryEvents{PW_VERSION_REGISTRY_EVENTS, onGlobal, onRemove};
-  const pw_stream_events streamEvents = [] {
-    pw_stream_events events{};
-    events.version = PW_VERSION_STREAM_EVENTS;
+  const pw_filter_events streamEvents = [] {
+    pw_filter_events events{};
+    events.version = PW_VERSION_FILTER_EVENTS;
     events.state_changed = onState;
-    events.param_changed = onFormat;
     events.process = onProcess;
     return events;
   }();
@@ -473,25 +553,19 @@ int run(Capture& capture) {
     pw_core_add_listener(capture.core, &capture.coreListener, &coreEvents, &capture);
     capture.registry = pw_core_get_registry(capture.core, PW_VERSION_REGISTRY, 0);
     if (capture.registry) pw_registry_add_listener(capture.registry, &capture.registryListener, &registryEvents, &capture);
-    capture.stream = pw_stream_new(capture.core, "VoiceRoom safe system audio", pw_properties_new(
+    capture.stream = pw_filter_new(capture.core, "VoiceRoom safe system audio", pw_properties_new(
       "media.type", "Audio", "media.category", "Capture", "media.role", "Screen",
       "node.autoconnect", "false", "node.dont-reconnect", "true", "node.want-driver", "true",
-      "adapter.auto-port-config", "{ mode = dsp monitor = false position = preserve }", nullptr));
+      "node.rate", "1/48000", nullptr));
   }
   if (!capture.registry || !capture.stream) {
     capture.fail("Unable to connect to the PipeWire audio server.");
   } else {
-    pw_stream_add_listener(capture.stream, &capture.streamListener, &streamEvents, &capture);
-    spa_audio_info_raw format{};
-    format.format = SPA_AUDIO_FORMAT_F32_LE;
-    format.rate = 48000;
-    format.channels = 2;
-    format.position[0] = SPA_AUDIO_CHANNEL_FL;
-    format.position[1] = SPA_AUDIO_CHANNEL_FR;
-    uint8_t bytes[1024];
-    spa_pod_builder builder = SPA_POD_BUILDER_INIT(bytes, sizeof(bytes));
-    const spa_pod* params[] = {spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &format)};
-    if (pw_stream_connect(capture.stream, PW_DIRECTION_INPUT, PW_ID_ANY, PW_STREAM_FLAG_MAP_BUFFERS, params, 1) < 0) {
+    // The filter owns its DSP ports directly. Link setup does not require
+    // a session manager to configure a stream adapter.
+    pw_filter_add_listener(capture.stream, &capture.streamListener, &streamEvents, &capture);
+    capture.mixed.reserve(MaxQuantumFrames);
+    if (pw_filter_connect(capture.stream, PW_FILTER_FLAG_RT_PROCESS, nullptr, 0) < 0) {
       capture.fail("Unable to connect the PipeWire capture stream.");
     } else {
       auto* timer = pw_loop_add_timer(loop, onTimer, &capture);
@@ -505,12 +579,20 @@ int run(Capture& capture) {
       if (timer) pw_loop_destroy_source(loop, timer);
     }
   }
-  for (const auto& entry : capture.links) pw_proxy_destroy(entry.second);
+  if (capture.stream) pw_filter_set_active(capture.stream, false);
+  {
+    const std::lock_guard lock(capture.sampleMutex);
+    capture.settled = false;
+    for (auto& entry : capture.inputs) {
+      if (entry.second.link) pw_proxy_destroy(entry.second.link);
+      entry.second.link = nullptr;
+    }
+  }
   for (auto& entry : capture.objects) {
     if (entry.second.proxy) pw_proxy_destroy(entry.second.proxy);
   }
   if (capture.registry) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(capture.registry));
-  if (capture.stream) pw_stream_destroy(capture.stream);
+  if (capture.stream) pw_filter_destroy(capture.stream);
   if (capture.core) pw_core_disconnect(capture.core);
   if (context) pw_context_destroy(context);
   pw_main_loop_destroy(capture.main);

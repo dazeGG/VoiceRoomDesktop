@@ -13,17 +13,16 @@ namespace can match a VoiceRoom PID in the host namespace, in which case that
 app's audio is skipped as well.
 
 The helper skips known effect, loopback and virtual routing nodes. It also
-skips playback owned by a process that records a sink monitor or another app,
-or that owns a virtual endpoint, since it could replay a mix containing
-VoiceRoom. OBS recording the desktop is one such app. Recording a microphone
-does not count, so games with voice chat stay audible. The helper does not infer
+skips playback owned by a process that records a playback mix. An app that
+records a microphone can still share its playback. The helper does not infer
 audio provenance across private routing outside the visible PipeWire graph.
 Stereo and mono playback are supported. Center and surround ports fold into
 stereo, and LFE and unlabelled auxiliary ports are omitted.
 
-The stdout format is interleaved little-endian Float32 stereo at 48 kHz.
-The helper writes silence while idle. Its stderr reports the format and any
-PipeWire errors or warnings as JSON lines.
+Each playback port has a dedicated DSP input at the PipeWire graph rate. The helper mixes those inputs into stereo, converts
+that rate to 48 kHz when needed and writes interleaved little-endian Float32
+stereo to stdout. It writes silence while idle. Its stderr reports the format
+and any capture errors or warnings as JSON lines.
 
 See the [PipeWire node and client properties](https://docs.pipewire.org/page_man_pipewire-props_7.html)
 and the Ubuntu smoke command in [linux-native-smoke.js](../../../scripts/linux-native-smoke.js).

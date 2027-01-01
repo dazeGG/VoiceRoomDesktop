@@ -11,12 +11,15 @@ const entry = (name, letter, size) => `  - url: ${name}\n    sha512: ${hash(lett
 const metadata = (version = '1.14.0') => ({
   'latest.yml': `version: ${version}\nfiles:\n${entry(`VoiceRoom-${version}-win-x64-setup.exe`, 'A', 10)}path: x\n`,
   'latest-mac.yml': `version: ${version}\nfiles:\n${entry(`VoiceRoom-${version}-mac-x64.zip`, 'B', 99)}${entry(
-    `VoiceRoom-${version}-mac-x64.dmg`, 'C', 20)}${entry(`VoiceRoom-${version}-mac-arm64.dmg`, 'D', 30)}path: x\n`
+    `VoiceRoom-${version}-mac-x64.dmg`, 'C', 20)}${entry(`VoiceRoom-${version}-mac-arm64.dmg`, 'D', 30)}path: x\n`,
+  'latest-linux.yml': `version: ${version}\nfiles:\n${entry(`VoiceRoom-${version}-linux-x64.AppImage`, 'E', 40)}path: x\n`
 });
 
 describe('publish-update', () => {
   it('looks for updates in the folder of the system', () => {
     assert.deepEqual(config.win.publish, { provider: 'generic', url: 'https://dl.voiceroom.ru/windows' });
+    assert.equal(config.linux.publish.url, 'https://dl.voiceroom.ru/linux');
+    assert.equal(config.linux.artifactName, 'VoiceRoom-${version}-linux-x64.AppImage');
     assert.deepEqual(config.mac.publish, { provider: 'generic', url: 'https://dl.voiceroom.ru/mac' });
   });
 
@@ -27,7 +30,8 @@ describe('publish-update', () => {
       assets: {
         'win-x64': { version: '1.14.0', url: 'windows/VoiceRoom-1.14.0-win-x64-setup.exe', size: 10 },
         'mac-arm64': { version: '1.14.0', url: 'mac/VoiceRoom-1.14.0-mac-arm64.dmg', size: 30 },
-        'mac-x64': { version: '1.14.0', url: 'mac/VoiceRoom-1.14.0-mac-x64.dmg', size: 20 }
+        'mac-x64': { version: '1.14.0', url: 'mac/VoiceRoom-1.14.0-mac-x64.dmg', size: 20 },
+        'linux-x64': { version: '1.14.0', url: 'linux/VoiceRoom-1.14.0-linux-x64.AppImage', size: 40 }
       }
     });
     assert.equal(files[2].sha512, Buffer.from(hash('C'), 'base64').toString('hex'));
@@ -40,10 +44,12 @@ describe('publish-update', () => {
   });
 
   it('names the new version only after every file is there', () => {
-    const script = commands(plan('1.14.0', metadata()), 'yml');
+    const script = commands(plan('1.14.0', metadata()), metadata());
     const lastFile = script.lastIndexOf('sha512sum -c --quiet');
     assert.ok(lastFile > 0 && lastFile < script.indexOf('> windows/latest.yml.new'));
-    assert.ok(script.indexOf('> windows/latest.yml.new') < script.indexOf('> downloads.json.new'));
+    assert.ok(lastFile < script.indexOf('linux/.VoiceRoom.AppImage'));
+    assert.ok(script.indexOf('> linux/latest-linux.yml.new') < script.indexOf('> downloads.json.new'));
+    assert.match(script, /sort -V \| head -n -3.*rm -f --/);
   });
 
   it('compares versions by number', () => {

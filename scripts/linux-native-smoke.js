@@ -132,11 +132,15 @@ function tone(frequency) {
     pcm.writeInt16LE(sample, frame * 4 + 2);
   }
   const child = launch('pacat', ['--playback', '--raw', '--rate=48000', '--channels=2',
-    '--format=s16le', '--device=voiceroom-smoke'], { stdio: ['pipe', 'ignore', 'inherit'] });
+    '--format=s16le', '--latency-msec=100', '--device=voiceroom-smoke'], { stdio: ['pipe', 'ignore', 'inherit'] });
   const pump = () => {
-    if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.write(pcm);
+    if (child.stdin.destroyed || child.stdin.writableEnded) return;
+    // A block can fit in the child socket immediately, in which case there
+    // is no drain event. Feed the next block after every completed write.
+    child.stdin.write(pcm, error => {
+      if (!error) pump();
+    });
   };
-  child.stdin.on('drain', pump);
   pump();
   return child;
 }

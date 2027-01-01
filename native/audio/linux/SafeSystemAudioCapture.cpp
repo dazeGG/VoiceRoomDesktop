@@ -1,6 +1,6 @@
 
 #include <pipewire/pipewire.h>
-#include <spa/param/audio/format-utils.h>
+#include <spa/node/io.h>
 
 #include <algorithm>
 #include <array>
@@ -118,11 +118,15 @@ struct Capture {
   int status = 0;
   bool ready = false;
   bool settled = false;
-  bool haveFormat = false;
+  uint32_t rate = 0;
+  uint64_t phase = 0;
+  std::array<float, 2> previous{};
   bool warned = false;
   pw_main_loop* main = nullptr;
   pw_core* core = nullptr;
-  pw_stream* stream = nullptr;
+  pw_filter* stream = nullptr;
+  void* leftPort = nullptr;
+  void* rightPort = nullptr;
   pw_registry* registry = nullptr;
   spa_hook coreListener{};
   spa_hook streamListener{};
@@ -226,7 +230,7 @@ struct Capture {
   }
 
   void reconcile(bool allowNew = true) {
-    const uint32_t capture = pw_stream_get_node_id(stream);
+    const uint32_t capture = pw_filter_get_node_id(stream);
     if (capture == SPA_ID_INVALID) return;
     std::set<int> unsafe;
     std::map<uint32_t, int> playback;
@@ -392,37 +396,54 @@ void onError(void* data, uint32_t id, int, int result, const char*) {
   }
 }
 
-void onState(void* data, pw_stream_state, pw_stream_state state, const char*) {
+void onState(void* data, pw_filter_state, pw_filter_state state, const char*) {
   auto& capture = *static_cast<Capture*>(data);
-  if (state == PW_STREAM_STATE_ERROR) capture.fail("PipeWire could not start the capture stream.");
-  if (state == PW_STREAM_STATE_PAUSED) capture.settle();
+  if (state == PW_FILTER_STATE_ERROR) capture.fail("PipeWire could not start the capture filter.");
+  if (state == PW_FILTER_STATE_PAUSED) capture.settle();
 }
 
-void onFormat(void* data, uint32_t id, const spa_pod* param) {
-  if (id != SPA_PARAM_Format) return;
+void onProcess(void* data, spa_io_position* position) {
   auto& capture = *static_cast<Capture*>(data);
-  spa_audio_info_raw audio{};
-  capture.haveFormat = param && spa_format_audio_raw_parse(param, &audio) >= 0
-    && audio.format == SPA_AUDIO_FORMAT_F32_LE && audio.rate == 48000 && audio.channels == 2;
-}
+  if (!position || position->clock.rate.num != 1 || !position->clock.rate.denom
+      || position->clock.duration > UINT32_MAX) return;
+  const auto frames = static_cast<uint32_t>(position->clock.duration);
+  const auto* left = static_cast<const float*>(pw_filter_get_dsp_buffer(capture.leftPort, frames));
+  const auto* right = static_cast<const float*>(pw_filter_get_dsp_buffer(capture.rightPort, frames));
+  if (!capture.settled || capture.links.empty() || (!left && !right)) {
+    capture.rate = 0;
+    return;
+  }
 
-void onProcess(void* data) {
-  auto& capture = *static_cast<Capture*>(data);
-  pw_buffer* buffer = pw_stream_dequeue_buffer(capture.stream);
-  if (!buffer) return;
-  if (capture.settled && capture.haveFormat && !capture.links.empty() && buffer->buffer->n_datas == 1) {
-    const auto& audio = buffer->buffer->datas[0];
-    if (audio.data && audio.chunk && !(audio.chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED))
-        && audio.chunk->offset <= audio.maxsize) {
-      const auto bytes = std::min(audio.chunk->size, audio.maxsize - audio.chunk->offset);
-      if (bytes >= FrameBytes) {
-        capture.writeFrames(static_cast<const unsigned char*>(audio.data) + audio.chunk->offset,
-                            bytes - bytes % FrameBytes);
-        capture.lastAudio = Clock::now();
+  // DSP buffers run at the graph rate. Keep a phase accumulator and one
+  // frame across callbacks to deliver continuous PCM at 48 kHz without
+  // changing the rate of the user's playback graph.
+  const auto rate = position->clock.rate.denom;
+  if (rate != capture.rate) {
+    capture.rate = rate;
+    capture.phase = 0;
+    capture.previous = {left && frames ? left[0] : 0, right && frames ? right[0] : 0};
+  }
+  std::array<float, 1024> interleaved;
+  size_t used = 0;
+  for (uint32_t i = 0; i < frames; ++i) {
+    const std::array<float, 2> current{left ? left[i] : 0, right ? right[i] : 0};
+    capture.phase += 48000;
+    while (capture.phase >= rate) {
+      capture.phase -= rate;
+      const float fraction = 1.0f - static_cast<float>(capture.phase) / 48000.0f;
+      for (size_t channel = 0; channel < current.size(); ++channel) {
+        interleaved[used++] = capture.previous[channel]
+          + (current[channel] - capture.previous[channel]) * fraction;
+      }
+      if (used == interleaved.size()) {
+        capture.writeFrames(interleaved.data(), used * sizeof(float));
+        used = 0;
       }
     }
+    capture.previous = current;
   }
-  pw_stream_queue_buffer(capture.stream, buffer);
+  if (used) capture.writeFrames(interleaved.data(), used * sizeof(float));
+  capture.lastAudio = Clock::now();
 }
 
 void onTimer(void* data, uint64_t) {
@@ -461,11 +482,10 @@ int run(Capture& capture) {
     return events;
   }();
   const pw_registry_events registryEvents{PW_VERSION_REGISTRY_EVENTS, onGlobal, onRemove};
-  const pw_stream_events streamEvents = [] {
-    pw_stream_events events{};
-    events.version = PW_VERSION_STREAM_EVENTS;
+  const pw_filter_events streamEvents = [] {
+    pw_filter_events events{};
+    events.version = PW_VERSION_FILTER_EVENTS;
     events.state_changed = onState;
-    events.param_changed = onFormat;
     events.process = onProcess;
     return events;
   }();
@@ -473,25 +493,27 @@ int run(Capture& capture) {
     pw_core_add_listener(capture.core, &capture.coreListener, &coreEvents, &capture);
     capture.registry = pw_core_get_registry(capture.core, PW_VERSION_REGISTRY, 0);
     if (capture.registry) pw_registry_add_listener(capture.registry, &capture.registryListener, &registryEvents, &capture);
-    capture.stream = pw_stream_new(capture.core, "VoiceRoom safe system audio", pw_properties_new(
+    capture.stream = pw_filter_new(capture.core, "VoiceRoom safe system audio", pw_properties_new(
       "media.type", "Audio", "media.category", "Capture", "media.role", "Screen",
       "node.autoconnect", "false", "node.dont-reconnect", "true", "node.want-driver", "true",
-      "adapter.auto-port-config", "{ mode = dsp monitor = false position = preserve }", nullptr));
+      "node.rate", "1/48000", nullptr));
   }
   if (!capture.registry || !capture.stream) {
     capture.fail("Unable to connect to the PipeWire audio server.");
   } else {
-    pw_stream_add_listener(capture.stream, &capture.streamListener, &streamEvents, &capture);
-    spa_audio_info_raw format{};
-    format.format = SPA_AUDIO_FORMAT_F32_LE;
-    format.rate = 48000;
-    format.channels = 2;
-    format.position[0] = SPA_AUDIO_CHANNEL_FL;
-    format.position[1] = SPA_AUDIO_CHANNEL_FR;
-    uint8_t bytes[1024];
-    spa_pod_builder builder = SPA_POD_BUILDER_INIT(bytes, sizeof(bytes));
-    const spa_pod* params[] = {spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &format)};
-    if (pw_stream_connect(capture.stream, PW_DIRECTION_INPUT, PW_ID_ANY, PW_STREAM_FLAG_MAP_BUFFERS, params, 1) < 0) {
+    // Build fixed DSP ports directly. Unlike an audio adapter they do not
+    // need a node Format set by a session manager during link negotiation.
+    pw_filter_add_listener(capture.stream, &capture.streamListener, &streamEvents, &capture);
+    capture.leftPort = pw_filter_add_port(capture.stream, PW_DIRECTION_INPUT,
+      PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
+      pw_properties_new("format.dsp", "32 bit float mono audio", "audio.channel", "FL", "port.name", "input_FL", nullptr),
+      nullptr, 0);
+    capture.rightPort = pw_filter_add_port(capture.stream, PW_DIRECTION_INPUT,
+      PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
+      pw_properties_new("format.dsp", "32 bit float mono audio", "audio.channel", "FR", "port.name", "input_FR", nullptr),
+      nullptr, 0);
+    if (!capture.leftPort || !capture.rightPort
+        || pw_filter_connect(capture.stream, PW_FILTER_FLAG_NONE, nullptr, 0) < 0) {
       capture.fail("Unable to connect the PipeWire capture stream.");
     } else {
       auto* timer = pw_loop_add_timer(loop, onTimer, &capture);
@@ -510,7 +532,7 @@ int run(Capture& capture) {
     if (entry.second.proxy) pw_proxy_destroy(entry.second.proxy);
   }
   if (capture.registry) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(capture.registry));
-  if (capture.stream) pw_stream_destroy(capture.stream);
+  if (capture.stream) pw_filter_destroy(capture.stream);
   if (capture.core) pw_core_disconnect(capture.core);
   if (context) pw_context_destroy(context);
   pw_main_loop_destroy(capture.main);

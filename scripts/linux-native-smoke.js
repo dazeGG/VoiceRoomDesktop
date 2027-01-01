@@ -77,10 +77,16 @@ async function until(condition, message, timeout = 7000) {
   throw new Error(message);
 }
 
-function jsonLines(stream) {
+function jsonLines(stream, diagnostics = false) {
   const events = [];
   readline.createInterface({ input: stream }).on('line', line => {
-    events.push(JSON.parse(line));
+    if (diagnostics && !line.startsWith('{')) {
+      console.error(line);
+      return;
+    }
+    const event = JSON.parse(line);
+    if (diagnostics && (event.event === 'error' || event.event === 'warning')) console.error(line);
+    events.push(event);
   });
   return events;
 }
@@ -163,7 +169,7 @@ async function audio() {
 
   try {
     const silent = launch(exe, ['--safe-system', '--exclude-pid', String(process.pid)], { stdio: ['ignore', 'ignore', 'pipe'] });
-    const errorEvents = jsonLines(silent.stderr);
+    const errorEvents = jsonLines(silent.stderr, true);
     assert.ok((await exited(silent)).code > 0, 'capture should fail with no PipeWire daemon');
     assert.ok(errorEvents.some(event => event.event === 'error'));
 
@@ -181,7 +187,7 @@ async function audio() {
 
     const capture = launch(exe, ['--safe-system', '--exclude-pid', String(excluded.pid)],
       { stdio: ['ignore', 'pipe', 'pipe'] });
-    const events = jsonLines(capture.stderr);
+    const events = jsonLines(capture.stderr, true);
     const blockSize = 48000 * 8 / 4;
     let pending = Buffer.alloc(0);
     const blocks = [];
